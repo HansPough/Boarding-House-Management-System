@@ -39,6 +39,59 @@ Set these environment variables before starting the application:
 - `BOARDING_DB_PASSWORD`: the database password (an empty value is allowed).
 - `BOARDING_DB_URL`: optional JDBC URL; defaults to `jdbc:mysql://localhost:3306/boarding_system`.
 
+These values were configured for the current Windows user during setup. The application also reads its local backup configuration from
+`%USERPROFILE%\.boarding-house\database.properties`, so it should work even when VS Code was opened before the environment variables were added.
+
+Business rules:
+
+- An email is the login identifier and is stored and matched in lowercase.
+- A username must be unique and contain 1 to 100 characters.
+- A password must contain 8 to 256 characters.
+- One registered user can be assigned one room.
+- Rent payments are records only; the application does not collect or process payments.
+- Maintenance requests begin as `Open` and may be changed by staff to `In Progress`, `Resolved`, or `Closed`.
+- Tenants can only view their own room, payments, and maintenance requests.
+
+Example room assignment after registering an account:
+
+```sql
+USE boarding_system;
+
+INSERT INTO rooms (room_number, description, monthly_rent)
+VALUES ('101', 'Ground-floor room', 2500.00);
+
+INSERT INTO tenant_rooms (user_email, room_id)
+VALUES (
+    'tenant@example.com',
+    (SELECT id FROM rooms WHERE room_number = '101')
+);
+
+INSERT INTO rent_payments (user_email, amount, paid_on, note)
+VALUES ('tenant@example.com', 2500.00, '2026-12-01', 'December rent');
+```
+
+Use the exact email entered during registration. The application normalizes it to lowercase.
+
+Example maintenance-status update:
+
+```sql
+USE boarding_system;
+UPDATE maintenance_requests
+SET status = 'Resolved'
+WHERE id = 1;
+```
+
+## First-time use
+
+1. Start MySQL 8.
+2. Run the account and tenant SQL scripts.
+3. Configure `BOARDING_DB_USER` and `BOARDING_DB_PASSWORD`.
+4. Open the application and create an account from the Sign Up screen.
+5. Add a room assignment and any rent records in MySQL.
+6. Log in with the registered email and password.
+7. View the room and payments on the tenant dashboard.
+8. Submit a maintenance request from the dashboard; staff update its status directly in MySQL.
+
 ## Run and test
 
 <!-- coderabbit-ai-generated:v1 -->

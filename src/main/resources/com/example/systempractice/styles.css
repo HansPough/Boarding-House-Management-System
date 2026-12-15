@@ -1,0 +1,79 @@
+.root {
+    -fx-font-family: "Segoe UI", "Arial";
+    -fx-background-color: #eef3f7;
+}
+
+.auth-card,
+.content-card {
+    -fx-background-color: white;
+    -fx-background-radius: 16;
+    -fx-effect: dropshadow(gaussian, rgba(31, 51, 68, 0.18), 18, 0.12, 0, 6);
+}
+
+.brand-title {
+    -fx-text-fill: #244a63;
+    -fx-font-size: 30;
+    -fx-font-weight: bold;
+}
+
+.brand-subtitle {
+    -fx-text-fill: #607d8b;
+    -fx-font-size: 17;
+}
+
+.section-title {
+    -fx-text-fill: #244a63;
+    -fx-font-size: 20;
+    -fx-font-weight: bold;
+}
+
+.field-label {
+    -fx-text-fill: #344b5e;
+    -fx-font-size: 13;
+    -fx-font-weight: bold;
+}
+
+.text-field,
+.password-field,
+.text-area,
+.list-view {
+    -fx-background-radius: 8;
+    -fx-border-radius: 8;
+    -fx-border-color: #cbd8e2;
+    -fx-background-color: white;
+}
+
+.text-field:focused,
+.password-field:focused,
+.text-area:focused {
+    -fx-border-color: #3f7da8;
+}
+
+.button {
+    -fx-background-radius: 8;
+    -fx-background-color: #244a63;
+    -fx-text-fill: white;
+    -fx-font-weight: bold;
+    -fx-cursor: hand;
+}
+
+.button:hover {
+    -fx-background-color: #315f7c;
+}
+
+.secondary-button {
+    -fx-background-color: #dfe9ef;
+    -fx-text-fill: #244a63;
+}
+
+.error-label {
+    -fx-text-fill: #a52727;
+}
+
+.success-label {
+    -fx-text-fill: #24724a;
+}
+
+.tenant-header {
+    -fx-background-color: #244a63;
+}

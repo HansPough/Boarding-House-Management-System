@@ -1,0 +1,19 @@
+{
+    "jdk.jdkhome": "C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.21.10002-hotspot",
+    "jdk.project.jdkhome": "C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.21.10002-hotspot",
+    "java.configuration.updateBuildConfiguration": "automatic",
+    "java.import.maven.enabled": true,
+    "java.jdt.ls.java.home": "C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.21.10002-hotspot",
+    "java.configuration.runtimes": [
+        {
+            "name": "JavaSE-17",
+            "path": "C:\\Program Files\\Eclipse Adoptium\\jdk-17.0.21.10002-hotspot",
+            "default": true
+        }
+    ],
+    "java.project.sourcePaths": [
+        "src/main/java",
+        "src/test/java"
+    ],
+    "java.project.outputPath": "target/classes"
+}

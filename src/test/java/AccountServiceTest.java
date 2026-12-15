@@ -35,6 +35,15 @@ class AccountServiceTest {
         assertEquals(AccountService.SignupResult.INVALID_EMAIL, accounts.signup("@", "user", "password123"));
         assertEquals(AccountService.SignupResult.INVALID_USERNAME, accounts.signup("user@example.com", "  ", "password123"));
         assertEquals(AccountService.SignupResult.INVALID_PASSWORD, accounts.signup("user@example.com", "user", ""));
+        assertFalse(accounts.login(null, "password123"));
+        assertFalse(accounts.login("missing@example.com", null));
+    }
+
+    @Test void emailIsCaseInsensitive() throws Exception {
+        assertEquals(AccountService.SignupResult.CREATED, accounts.signup(" Tenant@Example.COM ", "tenant", "password123"));
+        assertTrue(accounts.login("tenant@example.com", "password123"));
+        assertTrue(accounts.login(" TENANT@example.com ", "password123"));
+        assertEquals(AccountService.SignupResult.EMAIL_TAKEN, accounts.signup("tenant@example.com", "other", "password123"));
     }
 
     @Test void oldPasswordsAreUpgradedOnlyAfterSuccessfulLogin() throws Exception {

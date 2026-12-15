@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Locale;
 
 public class AccountService {
     @FunctionalInterface public interface ConnectionFactory { Connection open() throws SQLException; }
@@ -13,7 +14,10 @@ public class AccountService {
     public enum SignupResult { CREATED, INVALID_EMAIL, INVALID_USERNAME, INVALID_PASSWORD, USERNAME_TAKEN, EMAIL_TAKEN }
 
     public SignupResult signup(String email, String username, String password) throws SQLException {
-        email = email.trim();
+        if (email == null) return SignupResult.INVALID_EMAIL;
+        if (username == null) return SignupResult.INVALID_USERNAME;
+        if (password == null) return SignupResult.INVALID_PASSWORD;
+        email = normalizeEmail(email);
         username = username.trim();
         if (email.length() > 254 || !email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) return SignupResult.INVALID_EMAIL;
         if (username.isEmpty() || username.length() > 100) return SignupResult.INVALID_USERNAME;
@@ -49,8 +53,11 @@ public class AccountService {
     }
 
     public boolean login(String email, String password) throws SQLException {
+        if (email == null || password == null) return false;
+        email = normalizeEmail(email);
+        if (email.isEmpty()) return false;
         try (Connection conn = connections.open(); PreparedStatement stmt = conn.prepareStatement("SELECT password FROM users WHERE email = ?")) {
-            stmt.setString(1, email.trim());
+            stmt.setString(1, email);
             String stored;
             try (ResultSet rs = stmt.executeQuery()) {
                 if (!rs.next()) return false;
@@ -59,11 +66,15 @@ public class AccountService {
             if (!PasswordHasher.verifyPassword(password, stored)) return false;
             if (PasswordHasher.needsUpgrade(stored)) {
                 try (PreparedStatement update = conn.prepareStatement("UPDATE users SET password = ? WHERE email = ? AND password = ?")) {
-                    update.setString(1, PasswordHasher.hashPassword(password)); update.setString(2, email.trim()); update.setString(3, stored);
+                    update.setString(1, PasswordHasher.hashPassword(password)); update.setString(2, email); update.setString(3, stored);
                     if (update.executeUpdate() != 1) return false;
                 }
             }
             return true;
         }
+    }
+
+    public static String normalizeEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
     }
 }

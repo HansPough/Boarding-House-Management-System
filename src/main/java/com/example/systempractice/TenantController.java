@@ -39,12 +39,19 @@ public class TenantController {
     }
 
     public void setEmail(String email) {
-        this.email = email;
-        welcomeLabel.setText("Welcome, " + email);
+        this.email = AccountService.normalizeEmail(email);
+        welcomeLabel.setText("Welcome, " + this.email);
         refresh();
     }
 
     @FXML private void refresh() {
+        if (email == null || email.isBlank()) {
+            roomLabel.setText("Room details unavailable.");
+            paymentList.getItems().clear();
+            requestList.getItems().clear();
+            statusLabel.setText("No account is logged in.");
+            return;
+        }
         try {
             var room = service.room(email);
             var payments = service.payments(email);
@@ -61,6 +68,10 @@ public class TenantController {
     }
 
     @FXML private void submitRequest() {
+        if (email == null || email.isBlank()) {
+            statusLabel.setText("No account is logged in.");
+            return;
+        }
         try {
             service.submitRequest(email, requestDescription.getText());
             requestDescription.clear();
@@ -77,6 +88,8 @@ public class TenantController {
     @FXML private void onLogout() throws IOException {
         Stage stage = (Stage) welcomeLabel.getScene().getWindow();
         FXMLLoader loader = new FXMLLoader(getClass().getResource("login_page.fxml"));
-        stage.setScene(new Scene(loader.load(), 640, 700));
+        Scene loginScene = new Scene(loader.load(), 640, 700);
+        loginScene.getStylesheets().add(getClass().getResource("styles.css").toExternalForm());
+        stage.setScene(loginScene);
     }
 }

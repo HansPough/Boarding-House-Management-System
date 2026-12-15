@@ -44,4 +44,13 @@ class TenantServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.submitRequest("one@example.com", "x".repeat(1001)));
         assertTrue(service.requests("one@example.com").isEmpty());
     }
+
+    @Test void emailAndRequestInputAreNormalized() throws Exception {
+        assertEquals("101", service.room("  ONE@EXAMPLE.COM ").orElseThrow().number());
+        assertEquals(1, service.payments(" TWO@EXAMPLE.COM ").size());
+        service.submitRequest(" ONE@EXAMPLE.COM ", "  New issue  ");
+        assertEquals("New issue", service.requests("one@example.com").get(0).description());
+        assertThrows(IllegalArgumentException.class, () -> service.submitRequest(" ", "Problem"));
+        assertThrows(IllegalArgumentException.class, () -> service.submitRequest("one@example.com", null));
+    }
 }

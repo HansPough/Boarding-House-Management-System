@@ -12,7 +12,8 @@ public class MainApplication extends Application {
     public void start(Stage stage) throws IOException {
         FXMLLoader fxmlLoader = new FXMLLoader(MainApplication.class.getResource("login_page.fxml"));
         Scene scene = new Scene(fxmlLoader.load(), 640, 700);
-        stage.setTitle("Hello!");
+        scene.getStylesheets().add(MainApplication.class.getResource("styles.css").toExternalForm());
+        stage.setTitle("Boarding House Management System");
         stage.setScene(scene);
         stage.show();
     }

@@ -38,14 +38,18 @@ public class MainController {
                 show(loginErrorLabel, "Incorrect email or password.");
                 return;
             }
+            email = AccountService.normalizeEmail(email);
+            passwordField.clear();
             FXMLLoader loader = new FXMLLoader(getClass().getResource("tenant.fxml"));
             Parent page = loader.load();
             TenantController controller = loader.getController();
             controller.setEmail(email);
             Stage stage = (Stage) usernameField.getScene().getWindow();
-            stage.setScene(new Scene(page, 640, 700));
+            Scene tenantScene = new Scene(page, 640, 700);
+            tenantScene.getStylesheets().add(getClass().getResource("styles.css").toExternalForm());
+            stage.setScene(tenantScene);
         } catch (SQLException e) {
-            show(loginErrorLabel, "Unable to connect to the account database. Check its configuration.");
+            show(loginErrorLabel, databaseError("login", e));
         } catch (IOException e) {
             show(loginErrorLabel, "Unable to open the tenant page.");
         }
@@ -86,8 +90,25 @@ public class MainController {
                 }
             }
         } catch (SQLException e) {
-            show(errorLabel, "Unable to create the account. Check the database configuration.");
+            show(errorLabel, databaseError("create the account", e));
         }
+    }
+
+    private String databaseError(String action, SQLException error) {
+        String state = error.getSQLState();
+        if ("08001".equals(state) || "08003".equals(state) || "08006".equals(state)) {
+            return "Unable to " + action + ": MySQL is not reachable.";
+        }
+        if ("28000".equals(state)) {
+            return "Unable to " + action + ": the configured MySQL user or password is incorrect.";
+        }
+        if ("42000".equals(state) || "2F000".equals(state)) {
+            return "Unable to " + action + ": the configured MySQL user lacks the required permission.";
+        }
+        if (error.getMessage().toLowerCase().contains("credentials")) {
+            return "Unable to " + action + ": database environment variables are not configured.";
+        }
+        return "Unable to " + action + ": " + error.getMessage();
     }
 
     private void show(Label label, String message) { label.setText(message); label.setVisible(true); }
