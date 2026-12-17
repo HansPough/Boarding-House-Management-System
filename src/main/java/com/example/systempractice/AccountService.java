@@ -5,11 +5,18 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Locale;
+import java.util.Optional;
 
 public class AccountService {
     @FunctionalInterface public interface ConnectionFactory { Connection open() throws SQLException; }
     private final ConnectionFactory connections;
     public AccountService(ConnectionFactory connections) { this.connections = connections; }
+
+    public enum Role {
+        TENANT, MANAGER;
+        /** Anything other than 'manager' is treated as a tenant, so unknown values get the least access. */
+        static Role fromDatabase(String value) { return value != null && value.trim().equalsIgnoreCase("manager") ? MANAGER : TENANT; }
+    }
 
     public enum SignupResult { CREATED, INVALID_EMAIL, INVALID_USERNAME, INVALID_PASSWORD, USERNAME_TAKEN, EMAIL_TAKEN }
 
@@ -53,24 +60,34 @@ public class AccountService {
     }
 
     public boolean login(String email, String password) throws SQLException {
-        if (email == null || password == null) return false;
+        return authenticate(email, password).isPresent();
+    }
+
+    /** Returns the account's role when the email and password are correct, otherwise empty. */
+    public Optional<Role> authenticate(String email, String password) throws SQLException {
+        if (email == null || password == null) return Optional.empty();
         email = normalizeEmail(email);
-        if (email.isEmpty()) return false;
-        try (Connection conn = connections.open(); PreparedStatement stmt = conn.prepareStatement("SELECT password FROM users WHERE email = ?")) {
+        if (email.isEmpty()) return Optional.empty();
+        try (Connection conn = connections.open(); PreparedStatement stmt = conn.prepareStatement("SELECT password, role FROM users WHERE email = ?")) {
             stmt.setString(1, email);
             String stored;
+            Role role;
             try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) return false;
+                if (!rs.next()) return Optional.empty();
                 stored = rs.getString("password");
+                role = Role.fromDatabase(rs.getString("role"));
             }
-            if (!PasswordHasher.verifyPassword(password, stored)) return false;
+            if (!PasswordHasher.verifyPassword(password, stored)) return Optional.empty();
             if (PasswordHasher.needsUpgrade(stored)) {
+                // Best effort: the password is already verified, so a failed or raced upgrade
+                // must not lock out a valid login. The old hash is simply upgraded next time.
                 try (PreparedStatement update = conn.prepareStatement("UPDATE users SET password = ? WHERE email = ? AND password = ?")) {
                     update.setString(1, PasswordHasher.hashPassword(password)); update.setString(2, email); update.setString(3, stored);
-                    if (update.executeUpdate() != 1) return false;
+                    update.executeUpdate();
+                } catch (SQLException ignored) {
                 }
             }
-            return true;
+            return Optional.of(role);
         }
     }
 

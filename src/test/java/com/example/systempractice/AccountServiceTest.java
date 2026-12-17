@@ -15,7 +15,7 @@ class AccountServiceTest {
     @BeforeEach void setup() throws Exception {
         try (Connection conn = DriverManager.getConnection(URL)) {
             conn.createStatement().execute("DROP TABLE IF EXISTS users");
-            conn.createStatement().execute("CREATE TABLE users (email VARCHAR(254) NOT NULL UNIQUE, username VARCHAR(100) NOT NULL UNIQUE, password VARCHAR(255) NOT NULL)");
+            conn.createStatement().execute("CREATE TABLE users (email VARCHAR(254) NOT NULL UNIQUE, username VARCHAR(100) NOT NULL UNIQUE, password VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL DEFAULT 'tenant')");
         }
     }
 
@@ -48,7 +48,7 @@ class AccountServiceTest {
 
     @Test void oldPasswordsAreUpgradedOnlyAfterSuccessfulLogin() throws Exception {
         String legacy = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8";
-        try (Connection conn = DriverManager.getConnection(URL); PreparedStatement stmt = conn.prepareStatement("INSERT INTO users VALUES (?, ?, ?)")) {
+        try (Connection conn = DriverManager.getConnection(URL); PreparedStatement stmt = conn.prepareStatement("INSERT INTO users (email, username, password) VALUES (?, ?, ?)")) {
             stmt.setString(1, "legacy@example.com"); stmt.setString(2, "legacy"); stmt.setString(3, legacy); stmt.executeUpdate();
         }
         assertFalse(accounts.login("legacy@example.com", "wrong"));
@@ -69,5 +69,49 @@ class AccountServiceTest {
         assertTrue(PasswordHasher.verifyPassword("secret", one));
         assertFalse(PasswordHasher.verifyPassword("incorrect", one));
         assertFalse(PasswordHasher.verifyPassword("secret", "pbkdf2-sha256$999999999$bad$bad"));
+    }
+
+    @Test void validLoginSucceedsEvenWhenThePasswordUpgradeFails() throws Exception {
+        String legacy = "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"; // "password"
+        try (Connection conn = DriverManager.getConnection(URL); PreparedStatement stmt = conn.prepareStatement("INSERT INTO users (email, username, password) VALUES (?, ?, ?)")) {
+            stmt.setString(1, "legacy@example.com"); stmt.setString(2, "legacy"); stmt.setString(3, legacy); stmt.executeUpdate();
+        }
+        // Simulates a database account without UPDATE permission (or a concurrent login that upgraded first).
+        AccountService readOnly = new AccountService(() -> (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] { Connection.class }, new java.lang.reflect.InvocationHandler() {
+                    final Connection real = DriverManager.getConnection(URL);
+                    @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
+                        if (method.getName().equals("prepareStatement") && ((String) args[0]).startsWith("UPDATE")) {
+                            throw new java.sql.SQLException("UPDATE denied", "42000", 1142);
+                        }
+                        try { return method.invoke(real, args); } catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+                    }
+                }));
+        assertTrue(readOnly.login("legacy@example.com", "password"));
+        assertFalse(readOnly.login("legacy@example.com", "wrong"));
+    }
+
+    @Test void authenticateReturnsTheAccountRole() throws Exception {
+        assertEquals(AccountService.SignupResult.CREATED, accounts.signup("tenant@example.com", "tenant", "password123"));
+        assertEquals(AccountService.SignupResult.CREATED, accounts.signup("boss@example.com", "boss", "password123"));
+        assertEquals(AccountService.SignupResult.CREATED, accounts.signup("odd@example.com", "odd", "password123"));
+        try (Connection conn = DriverManager.getConnection(URL)) {
+            conn.createStatement().execute("UPDATE users SET role = 'manager' WHERE email = 'boss@example.com'");
+            conn.createStatement().execute("UPDATE users SET role = 'something-else' WHERE email = 'odd@example.com'");
+        }
+        assertEquals(AccountService.Role.TENANT, accounts.authenticate("tenant@example.com", "password123").orElseThrow());
+        assertEquals(AccountService.Role.MANAGER, accounts.authenticate(" BOSS@example.com ", "password123").orElseThrow());
+        // anything unrecognised gets the least access
+        assertEquals(AccountService.Role.TENANT, accounts.authenticate("odd@example.com", "password123").orElseThrow());
+        assertTrue(accounts.authenticate("boss@example.com", "wrong-password").isEmpty());
+        assertTrue(accounts.authenticate("missing@example.com", "password123").isEmpty());
+    }
+
+    @Test void signupAlwaysCreatesATenant() throws Exception {
+        accounts.signup("new@example.com", "newbie", "password123");
+        try (Connection conn = DriverManager.getConnection(URL); ResultSet rs = conn.createStatement().executeQuery("SELECT role FROM users")) {
+            assertTrue(rs.next());
+            assertEquals("tenant", rs.getString(1));
+        }
     }
 }

@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+<?import javafx.scene.shape.*?>
+
+<BorderPane xmlns:fx="http://javafx.com/fxml" fx:controller="com.example.systempractice.ManagerController">
+    <top>
+        <HBox alignment="CENTER_LEFT" spacing="14" styleClass="tenant-header">
+            <StackPane styleClass="header-badge">
+                <SVGPath styleClass="logo-icon" content="M12 3 L2 12 H5 V21 H10 V15 H14 V21 H19 V12 H22 Z" />
+            </StackPane>
+            <VBox spacing="1" HBox.hgrow="ALWAYS" minWidth="0">
+                <Label fx:id="captionLabel" text="Manager dashboard" styleClass="header-eyebrow" />
+                <Label fx:id="welcomeLabel" text="Welcome" styleClass="header-title" maxWidth="Infinity" />
+            </VBox>
+            <Button fx:id="refreshButton" text="Refresh" styleClass="header-button" onAction="#refresh" />
+            <Button fx:id="logoutButton" text="Log out" styleClass="header-button" onAction="#onLogout" />
+        </HBox>
+    </top>
+    <center>
+        <VBox styleClass="page" spacing="14">
+            <!-- Summary -->
+            <HBox spacing="14">
+                <VBox styleClass="stat-card" spacing="3" HBox.hgrow="ALWAYS" maxWidth="Infinity">
+                    <Label text="TENANTS" styleClass="stat-caption" />
+                    <Label fx:id="tenantCountLabel" text="-" styleClass="stat-value" />
+                </VBox>
+                <VBox styleClass="stat-card" spacing="3" HBox.hgrow="ALWAYS" maxWidth="Infinity">
+                    <Label text="ROOMS OCCUPIED" styleClass="stat-caption" />
+                    <Label fx:id="roomCountLabel" text="-" styleClass="stat-value" />
+                </VBox>
+                <VBox styleClass="stat-card" spacing="3" HBox.hgrow="ALWAYS" maxWidth="Infinity">
+                    <Label text="OPEN REQUESTS" styleClass="stat-caption" />
+                    <Label fx:id="openRequestCountLabel" text="-" styleClass="stat-value" />
+                </VBox>
+                <VBox styleClass="stat-card" spacing="3" HBox.hgrow="ALWAYS" maxWidth="Infinity">
+                    <Label text="COLLECTED THIS MONTH" styleClass="stat-caption" />
+                    <Label fx:id="collectedLabel" text="-" styleClass="stat-value" />
+                </VBox>
+            </HBox>
+
+            <Label fx:id="messageLabel" wrapText="true" maxWidth="Infinity" visible="false" managed="false" />
+
+            <TabPane fx:id="tabs" styleClass="manager-tabs" tabClosingPolicy="UNAVAILABLE" VBox.vgrow="ALWAYS">
+                <!-- Maintenance requests -->
+                <Tab text="Maintenance requests">
+                    <VBox styleClass="tab-body" spacing="12">
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <Label text="Show" styleClass="field-label" />
+                            <ComboBox fx:id="requestFilter" prefWidth="160" />
+                        </HBox>
+                        <TableView fx:id="requestTable" VBox.vgrow="ALWAYS" />
+                        <Label fx:id="requestDetailLabel" text="Select a request to read it in full." styleClass="body-text" wrapText="true" maxWidth="Infinity" />
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <Label text="Set status" styleClass="field-label" />
+                            <ComboBox fx:id="statusChoice" prefWidth="160" />
+                            <Button fx:id="applyStatusButton" text="Update status" styleClass="primary-button" onAction="#onApplyStatus" />
+                        </HBox>
+                    </VBox>
+                </Tab>
+
+                <!-- Tenants -->
+                <Tab text="Tenants">
+                    <VBox styleClass="tab-body" spacing="12">
+                        <Label text="Tenants appear here after they register an account. Select one, then choose a room." styleClass="field-help" wrapText="true" />
+                        <TableView fx:id="tenantTable" VBox.vgrow="ALWAYS" />
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <Label text="Room" styleClass="field-label" />
+                            <ComboBox fx:id="roomChoice" prefWidth="300" promptText="Choose a room" />
+                            <Button fx:id="assignButton" text="Assign room" styleClass="primary-button" onAction="#onAssignRoom" />
+                            <Button fx:id="unassignButton" text="Remove from room" onAction="#onUnassignRoom" />
+                        </HBox>
+                    </VBox>
+                </Tab>
+
+                <!-- Rooms -->
+                <Tab text="Rooms">
+                    <VBox styleClass="tab-body" spacing="12">
+                        <TableView fx:id="roomTable" VBox.vgrow="ALWAYS" />
+                        <HBox spacing="12" alignment="BOTTOM_LEFT">
+                            <VBox spacing="6" prefWidth="110">
+                                <Label text="Room number" styleClass="field-label" />
+                                <TextField fx:id="roomNumberField" promptText="101" />
+                            </VBox>
+                            <VBox spacing="6" prefWidth="150">
+                                <Label text="Monthly rent (PHP)" styleClass="field-label" />
+                                <TextField fx:id="roomRentField" promptText="2500.00" />
+                            </VBox>
+                            <VBox spacing="6" HBox.hgrow="ALWAYS" minWidth="0">
+                                <Label text="Description" styleClass="field-label" />
+                                <TextField fx:id="roomDescriptionField" promptText="Ground-floor room" />
+                            </VBox>
+                        </HBox>
+                        <HBox spacing="10" alignment="CENTER_LEFT">
+                            <Button fx:id="addRoomButton" text="Add room" styleClass="primary-button" onAction="#onAddRoom" />
+                            <Button fx:id="saveRoomButton" text="Save changes" onAction="#onSaveRoom" />
+                            <Button fx:id="deleteRoomButton" text="Delete room" styleClass="danger-button" onAction="#onDeleteRoom" />
+                            <Button fx:id="newRoomButton" text="Clear form" onAction="#onNewRoom" />
+                        </HBox>
+                    </VBox>
+                </Tab>
+
+                <!-- Payments -->
+                <Tab text="Payments">
+                    <VBox styleClass="tab-body" spacing="12">
+                        <HBox spacing="12" alignment="BOTTOM_LEFT">
+                            <VBox spacing="6" prefWidth="230">
+                                <Label text="Tenant" styleClass="field-label" />
+                                <ComboBox fx:id="tenantChoice" maxWidth="Infinity" promptText="Choose a tenant" />
+                            </VBox>
+                            <VBox spacing="6" prefWidth="130">
+                                <Label text="Amount (PHP)" styleClass="field-label" />
+                                <TextField fx:id="paymentAmountField" promptText="2500.00" />
+                            </VBox>
+                            <VBox spacing="6" prefWidth="150">
+                                <Label text="Date received" styleClass="field-label" />
+                                <DatePicker fx:id="paymentDatePicker" maxWidth="Infinity" />
+                            </VBox>
+                            <VBox spacing="6" HBox.hgrow="ALWAYS" minWidth="0">
+                                <Label text="Note (optional)" styleClass="field-label" />
+                                <TextField fx:id="paymentNoteField" promptText="December rent" />
+                            </VBox>
+                            <Button fx:id="recordPaymentButton" text="Record payment" styleClass="primary-button" onAction="#onRecordPayment" />
+                        </HBox>
+                        <Label text="Payments are records only. The app does not collect money." styleClass="field-help" />
+                        <TableView fx:id="paymentTable" VBox.vgrow="ALWAYS" />
+                        <HBox alignment="CENTER_LEFT">
+                            <Button fx:id="deletePaymentButton" text="Delete selected payment" styleClass="danger-button" onAction="#onDeletePayment" />
+                        </HBox>
+                    </VBox>
+                </Tab>
+            </TabPane>
+        </VBox>
+    </center>
+</BorderPane>

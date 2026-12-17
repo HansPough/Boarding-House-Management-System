@@ -53,4 +53,25 @@ class TenantServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.submitRequest(" ", "Problem"));
         assertThrows(IllegalArgumentException.class, () -> service.submitRequest("one@example.com", null));
     }
+
+    @Test void dashboardLoadsEverythingForOneTenantOnly() throws Exception {
+        service.submitRequest("one@example.com", "Leaking tap");
+        var dashboard = service.dashboard(" ONE@example.com ");
+        assertEquals("101", dashboard.room().orElseThrow().number());
+        assertEquals(1, dashboard.payments().size());
+        assertEquals(1, dashboard.requests().size());
+
+        var other = service.dashboard("two@example.com");
+        assertTrue(other.room().isEmpty());
+        assertEquals(1, other.payments().size());
+        assertTrue(other.requests().isEmpty());
+    }
+
+    @Test void dashboardForBlankEmailIsEmptyAndNeedsNoDatabase() throws Exception {
+        TenantService offline = new TenantService(() -> { throw new SQLException("must not connect"); });
+        var dashboard = offline.dashboard("  ");
+        assertTrue(dashboard.room().isEmpty());
+        assertTrue(dashboard.payments().isEmpty());
+        assertTrue(dashboard.requests().isEmpty());
+    }
 }

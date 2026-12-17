@@ -1,33 +1,82 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<?import javafx.geometry.Insets?>
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
-<BorderPane xmlns:fx="http://javafx.com/fxml" fx:controller="com.example.systempractice.TenantController"
-            styleClass="root">
+<?import javafx.scene.shape.*?>
+
+<BorderPane xmlns:fx="http://javafx.com/fxml" fx:controller="com.example.systempractice.TenantController">
     <top>
-        <HBox alignment="CENTER_LEFT" spacing="10" style="-fx-padding: 15;" styleClass="tenant-header">
-            <Label fx:id="welcomeLabel" text="Welcome" wrapText="true" HBox.hgrow="ALWAYS"
-                   style="-fx-font-size: 18px; -fx-font-weight: bold; -fx-text-fill: white;" />
-            <Button text="Refresh" onAction="#refresh" />
-            <Button text="Log out" onAction="#onLogout" />
+        <HBox alignment="CENTER_LEFT" spacing="14" styleClass="tenant-header">
+            <StackPane styleClass="header-badge">
+                <SVGPath styleClass="logo-icon" content="M12 3 L2 12 H5 V21 H10 V15 H14 V21 H19 V12 H22 Z" />
+            </StackPane>
+            <VBox spacing="1" HBox.hgrow="ALWAYS" minWidth="0">
+                <Label fx:id="captionLabel" text="Tenant dashboard" styleClass="header-eyebrow" />
+                <Label fx:id="welcomeLabel" text="Welcome" styleClass="header-title" maxWidth="Infinity" />
+            </VBox>
+            <Button fx:id="refreshButton" text="Refresh" styleClass="header-button" onAction="#refresh" />
+            <Button fx:id="logoutButton" text="Log out" styleClass="header-button" onAction="#onLogout" />
         </HBox>
     </top>
     <center>
-        <ScrollPane fitToWidth="true" style="-fx-background: #eef3f7; -fx-background-color: #eef3f7;">
-            <content>
-                <VBox spacing="10" style="-fx-padding: 15; -fx-background-color: #eef3f7;">
-                    <Label text="Your room" styleClass="section-title" />
-                    <Label fx:id="roomLabel" text="Loading..." wrapText="true" style="-fx-text-fill: #344b5e;" />
-                    <Label text="Rent payments" styleClass="section-title" />
-                    <ListView fx:id="paymentList" prefHeight="110"><placeholder><Label text="No payments recorded." /></placeholder></ListView>
-                    <Label text="Maintenance requests" styleClass="section-title" />
-                    <ListView fx:id="requestList" prefHeight="110"><placeholder><Label text="No maintenance requests." /></placeholder></ListView>
-                    <Label text="Describe a maintenance issue" styleClass="field-label" />
-                    <TextArea fx:id="requestDescription" promptText="Describe the issue" wrapText="true" prefRowCount="3" />
-                    <Button text="Submit request" onAction="#submitRequest" />
-                    <Label fx:id="statusLabel" wrapText="true" style="-fx-text-fill: #344b5e;" />
+        <ScrollPane fitToWidth="true" hbarPolicy="NEVER" styleClass="page-scroll">
+            <VBox alignment="TOP_CENTER" styleClass="page">
+                <VBox spacing="18" maxWidth="780">
+                    <Label fx:id="pageMessageLabel" wrapText="true" maxWidth="Infinity" visible="false" managed="false" />
+
+                    <!-- Room -->
+                    <VBox styleClass="card" spacing="14">
+                        <Label text="Your room" styleClass="card-title" />
+                        <HBox fx:id="roomDetails" spacing="36" visible="false" managed="false">
+                            <VBox spacing="3">
+                                <Label text="ROOM" styleClass="stat-caption" />
+                                <Label fx:id="roomNumberLabel" styleClass="stat-value" />
+                            </VBox>
+                            <VBox spacing="3">
+                                <Label text="MONTHLY RENT" styleClass="stat-caption" />
+                                <Label fx:id="roomRentLabel" styleClass="stat-value" />
+                            </VBox>
+                            <VBox spacing="3" HBox.hgrow="ALWAYS" minWidth="0">
+                                <Label text="DETAILS" styleClass="stat-caption" />
+                                <Label fx:id="roomDescriptionLabel" styleClass="body-text" wrapText="true" maxWidth="Infinity" />
+                            </VBox>
+                        </HBox>
+                        <Label fx:id="roomEmptyLabel" text="Loading..." styleClass="empty-label" wrapText="true" />
+                    </VBox>
+
+                    <!-- Payments -->
+                    <VBox styleClass="card" spacing="6">
+                        <HBox alignment="BASELINE_LEFT">
+                            <Label text="Rent payments" styleClass="card-title" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
+                            <Label fx:id="paymentCountLabel" styleClass="card-count" />
+                        </HBox>
+                        <Label text="Records of rent received. Payments are not processed in this app." styleClass="field-help" wrapText="true" />
+                        <VBox fx:id="paymentRows" />
+                        <Label fx:id="paymentEmptyLabel" text="No payments recorded yet." styleClass="empty-label" visible="false" managed="false" />
+                    </VBox>
+
+                    <!-- Maintenance -->
+                    <VBox styleClass="card" spacing="6">
+                        <HBox alignment="BASELINE_LEFT">
+                            <Label text="Maintenance requests" styleClass="card-title" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
+                            <Label fx:id="requestCountLabel" styleClass="card-count" />
+                        </HBox>
+                        <VBox fx:id="requestRows" />
+                        <Label fx:id="requestEmptyLabel" text="No maintenance requests yet." styleClass="empty-label" visible="false" managed="false" />
+
+                        <Region styleClass="divider" />
+                        <VBox spacing="8">
+                            <padding><javafx.geometry.Insets top="10" /></padding>
+                            <Label text="Report a new issue" styleClass="field-label" />
+                            <TextArea fx:id="requestDescription" promptText="Describe the issue, for example: the tap in the shared bathroom is leaking." wrapText="true" prefRowCount="4" />
+                            <HBox alignment="CENTER_LEFT" spacing="12">
+                                <Label fx:id="requestCounterLabel" text="0 / 1000" styleClass="field-help" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
+                                <Button fx:id="submitButton" text="Submit request" styleClass="primary-button" onAction="#submitRequest" />
+                            </HBox>
+                            <Label fx:id="requestMessageLabel" wrapText="true" maxWidth="Infinity" visible="false" managed="false" />
+                        </VBox>
+                    </VBox>
                 </VBox>
-            </content>
+            </VBox>
         </ScrollPane>
     </center>
 </BorderPane>

@@ -1,11 +1,9 @@
 package com.example.systempractice;
 
 import java.io.IOException;
-import java.sql.SQLException;
+import javafx.application.Platform;
 import javafx.fxml.FXML;
-import javafx.fxml.FXMLLoader;
-import javafx.scene.Parent;
-import javafx.scene.Scene;
+import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.TextField;
@@ -14,102 +12,158 @@ import javafx.stage.Stage;
 
 public class MainController {
     private final AccountService accounts = new AccountService(database_server::getConnection);
+    private boolean busy;
+    @FXML private Label formTitle;
+    @FXML private Label formHint;
     @FXML private VBox loginPane;
     @FXML private VBox signupPane;
-    @FXML private TextField usernameField;
-    @FXML private PasswordField passwordField;
-    @FXML private TextField signupUsernameField;
+    @FXML private TextField loginEmailField;
+    @FXML private PasswordField loginPasswordField;
+    @FXML private Button loginButton;
+    @FXML private Label loginMessageLabel;
     @FXML private TextField signupEmailField;
+    @FXML private TextField signupUsernameField;
     @FXML private PasswordField signupPasswordField;
     @FXML private PasswordField signupConfirmPasswordField;
-    @FXML private Label loginErrorLabel;
-    @FXML private Label errorLabel;
+    @FXML private Button signupButton;
+    @FXML private Label signupMessageLabel;
+
+    @FXML private void initialize() {
+        Ui.limit(loginEmailField, 254);
+        Ui.limit(loginPasswordField, 256);
+        Ui.limit(signupEmailField, 254);
+        Ui.limit(signupUsernameField, 100);
+        Ui.limit(signupPasswordField, 256);
+        Ui.limit(signupConfirmPasswordField, 256);
+        // Enter moves to the next field; Enter in the last field submits (set in the FXML).
+        loginEmailField.setOnAction(e -> loginPasswordField.requestFocus());
+        signupEmailField.setOnAction(e -> signupUsernameField.requestFocus());
+        signupUsernameField.setOnAction(e -> signupPasswordField.requestFocus());
+        signupPasswordField.setOnAction(e -> signupConfirmPasswordField.requestFocus());
+        showLoginForm();
+        Platform.runLater(loginEmailField::requestFocus);
+    }
 
     @FXML private void onLoginButtonClick() {
-        String email = usernameField.getText().trim();
-        String password = passwordField.getText();
-        loginErrorLabel.setVisible(false);
+        if (busy) return;
+        String email = loginEmailField.getText().trim();
+        String password = loginPasswordField.getText();
         if (email.isEmpty() || password.isEmpty()) {
-            show(loginErrorLabel, "Email and password must not be empty.");
+            Ui.message(loginMessageLabel, "Enter your email and password.", Ui.Kind.ERROR);
             return;
         }
-        try {
-            if (!accounts.login(email, password)) {
-                show(loginErrorLabel, "Incorrect email or password.");
+        Ui.hide(loginMessageLabel);
+        setBusy(true);
+        Async.run(() -> accounts.authenticate(email, password), role -> {
+            if (role.isEmpty()) {
+                setBusy(false);
+                loginPasswordField.clear();
+                loginPasswordField.requestFocus();
+                Ui.message(loginMessageLabel, "Incorrect email or password.", Ui.Kind.ERROR);
                 return;
             }
-            email = AccountService.normalizeEmail(email);
-            passwordField.clear();
-            FXMLLoader loader = new FXMLLoader(getClass().getResource("tenant.fxml"));
-            Parent page = loader.load();
-            TenantController controller = loader.getController();
-            controller.setEmail(email);
-            Stage stage = (Stage) usernameField.getScene().getWindow();
-            Scene tenantScene = new Scene(page, 640, 700);
-            tenantScene.getStylesheets().add(getClass().getResource("styles.css").toExternalForm());
-            stage.setScene(tenantScene);
-        } catch (SQLException e) {
-            show(loginErrorLabel, databaseError("login", e));
+            openDashboard(AccountService.normalizeEmail(email), role.get());
+        }, error -> {
+            setBusy(false);
+            Ui.message(loginMessageLabel, DbErrors.describe(error, "log in"), Ui.Kind.ERROR);
+        });
+    }
+
+    private void openDashboard(String email, AccountService.Role role) {
+        try {
+            Stage stage = (Stage) loginPane.getScene().getWindow();
+            loginPasswordField.clear();
+            if (role == AccountService.Role.MANAGER) {
+                ManagerController controller = Ui.show(stage, "manager.fxml");
+                Ui.ensureSize(stage, 1100, 780);
+                controller.setEmail(email);
+            } else {
+                TenantController controller = Ui.show(stage, "tenant.fxml");
+                controller.setEmail(email);
+            }
         } catch (IOException e) {
-            show(loginErrorLabel, "Unable to open the tenant page.");
+            setBusy(false);
+            Ui.message(loginMessageLabel, "Unable to open your dashboard.", Ui.Kind.ERROR);
         }
     }
 
-    @FXML protected void onLabelClick() {
-        loginPane.setVisible(false); loginPane.setManaged(false);
-        signupPane.setVisible(true); signupPane.setManaged(true);
-        loginErrorLabel.setVisible(false);
+    @FXML private void onShowSignup() {
+        if (busy) return;
+        Ui.hide(loginMessageLabel);
+        showSignupForm();
+        signupEmailField.requestFocus();
     }
 
-    @FXML protected void onBackToLoginClick() {
-        signupPane.setVisible(false); signupPane.setManaged(false);
-        loginPane.setVisible(true); loginPane.setManaged(true);
-        errorLabel.setVisible(false);
+    @FXML private void onBackToLoginClick() {
+        if (busy) return;
+        showLoginForm();
+        loginEmailField.requestFocus();
     }
 
     @FXML private void onSignupButtonClick() {
-        errorLabel.setVisible(false);
+        if (busy) return;
+        String email = signupEmailField.getText();
+        String username = signupUsernameField.getText();
         String password = signupPasswordField.getText();
         if (!password.equals(signupConfirmPasswordField.getText())) {
-            show(errorLabel, "Passwords do not match.");
+            Ui.message(signupMessageLabel, "Passwords do not match.", Ui.Kind.ERROR);
             return;
         }
-        try {
-            AccountService.SignupResult result = accounts.signup(signupEmailField.getText(), signupUsernameField.getText(), password);
+        Ui.hide(signupMessageLabel);
+        setBusy(true);
+        Async.run(() -> accounts.signup(email, username, password), result -> {
+            setBusy(false);
             switch (result) {
-                case INVALID_EMAIL -> show(errorLabel, "Enter a valid email address.");
-                case INVALID_USERNAME -> show(errorLabel, "Enter a username of up to 100 characters.");
-                case INVALID_PASSWORD -> show(errorLabel, "Password must be 8 to 256 characters.");
-                case USERNAME_TAKEN -> show(errorLabel, "Username is already taken.");
-                case EMAIL_TAKEN -> show(errorLabel, "Email is already registered.");
+                case INVALID_EMAIL -> Ui.message(signupMessageLabel, "Enter a valid email address.", Ui.Kind.ERROR);
+                case INVALID_USERNAME -> Ui.message(signupMessageLabel, "Enter a username of 1 to 100 characters.", Ui.Kind.ERROR);
+                case INVALID_PASSWORD -> Ui.message(signupMessageLabel, "Password must be 8 to 256 characters.", Ui.Kind.ERROR);
+                case USERNAME_TAKEN -> Ui.message(signupMessageLabel, "That username is already taken.", Ui.Kind.ERROR);
+                case EMAIL_TAKEN -> Ui.message(signupMessageLabel, "That email is already registered.", Ui.Kind.ERROR);
                 case CREATED -> {
-                    usernameField.setText(signupEmailField.getText().trim());
-                    signupPasswordField.clear(); signupConfirmPasswordField.clear();
-                    onBackToLoginClick();
-                    show(loginErrorLabel, "Account created. Please log in.");
+                    String registered = AccountService.normalizeEmail(email);
+                    signupEmailField.clear();
+                    signupUsernameField.clear();
+                    signupPasswordField.clear();
+                    signupConfirmPasswordField.clear();
+                    showLoginForm();
+                    loginEmailField.setText(registered);
+                    loginPasswordField.clear();
+                    Ui.message(loginMessageLabel, "Account created. Log in to continue.", Ui.Kind.SUCCESS);
+                    loginPasswordField.requestFocus();
                 }
             }
-        } catch (SQLException e) {
-            show(errorLabel, databaseError("create the account", e));
-        }
+        }, error -> {
+            setBusy(false);
+            Ui.message(signupMessageLabel, DbErrors.describe(error, "create the account"), Ui.Kind.ERROR);
+        });
     }
 
-    private String databaseError(String action, SQLException error) {
-        String state = error.getSQLState();
-        if ("08001".equals(state) || "08003".equals(state) || "08006".equals(state)) {
-            return "Unable to " + action + ": MySQL is not reachable.";
-        }
-        if ("28000".equals(state)) {
-            return "Unable to " + action + ": the configured MySQL user or password is incorrect.";
-        }
-        if ("42000".equals(state) || "2F000".equals(state)) {
-            return "Unable to " + action + ": the configured MySQL user lacks the required permission.";
-        }
-        if (error.getMessage().toLowerCase().contains("credentials")) {
-            return "Unable to " + action + ": database environment variables are not configured.";
-        }
-        return "Unable to " + action + ": " + error.getMessage();
+    private void showLoginForm() {
+        formTitle.setText("Log in");
+        formHint.setText("Welcome back. Enter your details to continue.");
+        Ui.hide(signupMessageLabel);
+        setPane(signupPane, false);
+        setPane(loginPane, true);
     }
 
-    private void show(Label label, String message) { label.setText(message); label.setVisible(true); }
+    private void showSignupForm() {
+        formTitle.setText("Create your account");
+        formHint.setText("Use the email your landlord has on record.");
+        Ui.hide(loginMessageLabel);
+        setPane(loginPane, false);
+        setPane(signupPane, true);
+    }
+
+    private static void setPane(VBox pane, boolean shown) {
+        pane.setVisible(shown);
+        pane.setManaged(shown);
+    }
+
+    private void setBusy(boolean value) {
+        busy = value;
+        loginPane.setDisable(value);
+        signupPane.setDisable(value);
+        loginButton.setText(value ? "Signing in..." : "Log in");
+        signupButton.setText(value ? "Creating account..." : "Create account");
+    }
 }
