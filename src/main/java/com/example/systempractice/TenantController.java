@@ -6,10 +6,17 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.util.List;
 import java.util.concurrent.Callable;
+import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
 import javafx.fxml.FXML;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.HBox;
@@ -23,6 +30,8 @@ public class TenantController {
     private final TenantService service = new TenantService(database_server::getConnection);
     private String email;
     private boolean busy;
+    private final ObservableList<TenantService.RoomOption> roomOptions = FXCollections.observableArrayList();
+    private final FilteredList<TenantService.RoomOption> visibleRoomOptions = new FilteredList<>(roomOptions);
     @FXML private Label captionLabel;
     @FXML private Label welcomeLabel;
     @FXML private Button refreshButton;
@@ -30,9 +39,17 @@ public class TenantController {
     @FXML private Label pageMessageLabel;
     @FXML private HBox roomDetails;
     @FXML private Label roomNumberLabel;
+    @FXML private Label roomTypeLabel;
     @FXML private Label roomRentLabel;
     @FXML private Label roomDescriptionLabel;
     @FXML private Label roomEmptyLabel;
+    @FXML private VBox roomChoiceCard;
+    @FXML private ComboBox<String> typeFilter;
+    @FXML private ComboBox<String> kindFilter;
+    @FXML private TableView<TenantService.RoomOption> availableRoomTable;
+    @FXML private Label roomChoiceHint;
+    @FXML private Button chooseRoomButton;
+    @FXML private Label roomMessageLabel;
     @FXML private Label paymentCountLabel;
     @FXML private VBox paymentRows;
     @FXML private Label paymentEmptyLabel;
@@ -45,6 +62,7 @@ public class TenantController {
     @FXML private Label requestMessageLabel;
 
     @FXML private void initialize() {
+        buildRoomChoice();
         Ui.limit(requestDescription, MAX_REQUEST_LENGTH);
         requestDescription.textProperty().addListener((obs, old, text) ->
                 requestCounterLabel.setText(text.length() + " / " + MAX_REQUEST_LENGTH));
@@ -122,16 +140,22 @@ public class TenantController {
         data.room().ifPresentOrElse(room -> {
             roomNumberLabel.setText(room.number());
             roomRentLabel.setText(Formats.money(room.monthlyRent()));
+            roomTypeLabel.setText(room.roomType() + "  \u00b7  " + room.kind());
             String description = room.description();
             roomDescriptionLabel.setText(description == null || description.isBlank() ? "-" : description);
             roomDetails.setVisible(true);
             roomDetails.setManaged(true);
             roomEmptyLabel.setVisible(false);
             roomEmptyLabel.setManaged(false);
+            showCard(false);
         }, () -> {
             roomDetails.setVisible(false);
             roomDetails.setManaged(false);
-            roomEmptyLabel.setText("No room has been assigned to your account yet. Ask your landlord to assign one.");
+            roomEmptyLabel.setText(data.availableRooms().isEmpty()
+                    ? "You do not have a room yet, and no rooms have free space right now. Ask your landlord."
+                    : "You do not have a room yet. Choose one below, or ask your landlord to assign one.");
+            roomOptions.setAll(data.availableRooms());
+            showCard(!data.availableRooms().isEmpty());
             roomEmptyLabel.setVisible(true);
             roomEmptyLabel.setManaged(true);
         });
@@ -190,6 +214,96 @@ public class TenantController {
         return row;
     }
 
+
+    // ---------- choosing a room ----------
+
+    private void buildRoomChoice() {
+        typeFilter.getItems().setAll("Any", "Standard", "Premium");
+        typeFilter.setValue("Any");
+        kindFilter.getItems().setAll("Any", "Private", "Shared");
+        kindFilter.setValue("Any");
+        typeFilter.valueProperty().addListener((obs, old, v) -> applyRoomFilter());
+        kindFilter.valueProperty().addListener((obs, old, v) -> applyRoomFilter());
+
+        TableColumn<TenantService.RoomOption, String> rent = roomColumn("Monthly rent", 130, r -> Formats.money(r.monthlyRent()));
+        rent.setStyle("-fx-alignment: CENTER-RIGHT;");
+        rent.getStyleClass().add("numeric-column");
+        availableRoomTable.getColumns().setAll(List.of(
+                narrow(roomColumn("Room", 70, TenantService.RoomOption::number), 70),
+                narrow(roomColumn("Type", 90, TenantService.RoomOption::roomType), 90),
+                narrow(roomColumn("Kind", 80, TenantService.RoomOption::kind), 80),
+                narrow(roomColumn("Free spaces", 105, r -> r.freeSpaces() + " of " + r.capacity()), 105),
+                narrow(rent, 125),
+                roomColumn("Details", 300, r -> r.description() == null ? "" : r.description())));
+        availableRoomTable.setItems(visibleRoomOptions);
+        availableRoomTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+        availableRoomTable.setPlaceholder(new Label("No rooms match. Try different options."));
+        availableRoomTable.getSelectionModel().selectedItemProperty().addListener((obs, old, r) -> {
+            roomChoiceHint.setText(r == null ? "Select a room to continue."
+                    : "Room " + r.number() + ": " + r.roomType() + ", " + r.kind().toLowerCase() + ", " + Formats.money(r.monthlyRent()) + " per month.");
+            updateChooseButton();
+        });
+        updateChooseButton();
+    }
+
+    /** Keeps a short column at a set width so the Details column gets the spare room. */
+    private static TableColumn<TenantService.RoomOption, String> narrow(TableColumn<TenantService.RoomOption, String> column, double width) {
+        column.setMinWidth(width);
+        column.setMaxWidth(width);
+        return column;
+    }
+
+    private static TableColumn<TenantService.RoomOption, String> roomColumn(String title, double width, java.util.function.Function<TenantService.RoomOption, String> value) {
+        TableColumn<TenantService.RoomOption, String> column = new TableColumn<>(title);
+        column.setCellValueFactory(cell -> new ReadOnlyStringWrapper(value.apply(cell.getValue())));
+        column.setPrefWidth(width);
+        return column;
+    }
+
+    private void applyRoomFilter() {
+        String type = typeFilter.getValue() == null ? "Any" : typeFilter.getValue();
+        String kind = kindFilter.getValue() == null ? "Any" : kindFilter.getValue();
+        visibleRoomOptions.setPredicate(r -> (type.equals("Any") || type.equals(r.roomType())) && (kind.equals("Any") || kind.equals(r.kind())));
+    }
+
+    private void showCard(boolean visible) {
+        roomChoiceCard.setVisible(visible);
+        roomChoiceCard.setManaged(visible);
+    }
+
+    private void updateChooseButton() {
+        chooseRoomButton.setDisable(busy || availableRoomTable.getSelectionModel().getSelectedItem() == null);
+    }
+
+    @FXML private void chooseRoom() {
+        if (busy) return;
+        var room = availableRoomTable.getSelectionModel().getSelectedItem();
+        if (room == null || email == null || email.isBlank()) return;
+        String what = "Room " + room.number() + " (" + room.roomType() + ", " + room.kind().toLowerCase() + ", " + Formats.money(room.monthlyRent()) + " per month)";
+        if (!Ui.confirm(chooseRoomButton.getScene().getWindow(),
+                "Choose " + what + "? After this, only your manager can change your room.", "Choose room")) return;
+        Ui.hide(roomMessageLabel);
+        setBusy(true);
+        // As with requests: a failed reload after a successful choice must not look like a failed choice.
+        Callable<TenantService.Dashboard> work = () -> {
+            service.selectRoom(email, room.id());
+            try { return service.dashboard(email); } catch (java.sql.SQLException e) { return null; }
+        };
+        Async.run(work, dashboard -> {
+            setBusy(false);
+            if (dashboard == null) {
+                Ui.message(pageMessageLabel, "Room " + room.number() + " is yours, but the page could not be refreshed. Press Refresh.", Ui.Kind.INFO);
+            } else {
+                render(dashboard);
+                Ui.message(pageMessageLabel, "You are now in room " + room.number() + ".", Ui.Kind.SUCCESS);
+            }
+        }, error -> {
+            setBusy(false);
+            Ui.message(roomMessageLabel, DbErrors.describe(error, "choose the room"), Ui.Kind.ERROR);
+            refresh(); // the list may be out of date, for example if someone else took the last space
+        });
+    }
+
     private static void markLast(VBox rows) {
         if (!rows.getChildren().isEmpty()) {
             rows.getChildren().get(rows.getChildren().size() - 1).getStyleClass().add("row-last");
@@ -206,5 +320,6 @@ public class TenantController {
         refreshButton.setDisable(value);
         submitButton.setDisable(value);
         refreshButton.setText(value ? "Loading..." : "Refresh");
+        updateChooseButton();
     }
 }

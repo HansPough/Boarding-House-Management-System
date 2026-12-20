@@ -15,7 +15,7 @@ class AccountServiceTest {
     @BeforeEach void setup() throws Exception {
         try (Connection conn = DriverManager.getConnection(URL)) {
             conn.createStatement().execute("DROP TABLE IF EXISTS users");
-            conn.createStatement().execute("CREATE TABLE users (email VARCHAR(254) NOT NULL UNIQUE, username VARCHAR(100) NOT NULL UNIQUE, password VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL DEFAULT 'tenant')");
+            conn.createStatement().execute("CREATE TABLE users (email VARCHAR(254) NOT NULL UNIQUE, username VARCHAR(100) NOT NULL UNIQUE, password VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL DEFAULT 'tenant', permissions VARCHAR(255) NOT NULL DEFAULT '')");
         }
     }
 
@@ -113,5 +113,25 @@ class AccountServiceTest {
             assertTrue(rs.next());
             assertEquals("tenant", rs.getString(1));
         }
+    }
+
+    @Test void allFourRolesAreRecognisedAndUnknownOnesAreTenants() {
+        assertEquals(AccountService.Role.ADMIN, AccountService.Role.fromDatabase(" Admin "));
+        assertEquals(AccountService.Role.MANAGER, AccountService.Role.fromDatabase("manager"));
+        assertEquals(AccountService.Role.STAFF, AccountService.Role.fromDatabase("STAFF"));
+        assertEquals(AccountService.Role.TENANT, AccountService.Role.fromDatabase("tenant"));
+        assertEquals(AccountService.Role.TENANT, AccountService.Role.fromDatabase("superuser"));
+        assertEquals(AccountService.Role.TENANT, AccountService.Role.fromDatabase(null));
+        assertTrue(AccountService.Role.STAFF.isStaff());
+        assertFalse(AccountService.Role.TENANT.isStaff());
+    }
+
+    @Test void permissionsParseLeniently() {
+        assertEquals(java.util.EnumSet.of(Permission.ROOMS, Permission.HISTORY), Permission.parse(" rooms , HISTORY,bogus,, "));
+        assertTrue(Permission.parse(null).isEmpty());
+        assertEquals("ROOMS,PAYMENTS", Permission.toCsv(java.util.EnumSet.of(Permission.PAYMENTS, Permission.ROOMS)));
+        assertEquals(java.util.EnumSet.allOf(Permission.class), Access.of(AccountService.Role.MANAGER, "").permissions());
+        assertTrue(Access.of(AccountService.Role.TENANT, "ROOMS").permissions().isEmpty());
+        assertEquals(java.util.EnumSet.of(Permission.ROOMS), Access.of(AccountService.Role.STAFF, "ROOMS").permissions());
     }
 }

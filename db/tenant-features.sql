@@ -6,7 +6,11 @@ CREATE TABLE IF NOT EXISTS rooms (
     room_number VARCHAR(50) NOT NULL UNIQUE,
     description VARCHAR(500) NOT NULL DEFAULT '',
     monthly_rent DECIMAL(10,2) NOT NULL,
-    CHECK (monthly_rent >= 0)
+    room_type VARCHAR(20) NOT NULL DEFAULT 'Standard',
+    capacity INT NOT NULL DEFAULT 1,
+    CHECK (monthly_rent >= 0),
+    CONSTRAINT rooms_type_check CHECK (room_type IN ('Standard', 'Premium')),
+    CONSTRAINT rooms_capacity_check CHECK (capacity BETWEEN 1 AND 20)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS tenant_rooms (
@@ -35,4 +39,14 @@ CREATE TABLE IF NOT EXISTS maintenance_requests (
     FOREIGN KEY (user_email) REFERENCES users(email),
     CONSTRAINT maintenance_status_check CHECK (status IN ('Open', 'In Progress', 'Resolved', 'Closed')),
     INDEX maintenance_requests_email_created_idx (user_email, created_at)
+) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+
+-- Who changed what, and when. Written in the same transaction as the change itself.
+CREATE TABLE IF NOT EXISTS audit_log (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    actor_email VARCHAR(254) NOT NULL,
+    action VARCHAR(60) NOT NULL,
+    details VARCHAR(500) NOT NULL DEFAULT '',
+    INDEX audit_log_occurred_idx (occurred_at)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;

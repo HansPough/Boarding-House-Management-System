@@ -25,78 +25,50 @@ For an existing `users` table, first back up the database. Check for duplicate o
 
 <!-- coderabbit-ai-generated-section:v1:15dd654965f0c350022b19147bcace7f149201fe79b456f010d0c04dfcfaa91b -->
 
-If the database was created before the manager screen existed, back it up and run `db/add-manager-role.sql` once to add the `users.role` column. Do not run it on a database created from the current `db/schema.sql`.
+### Upgrading an existing database
+
+Back up first, then run whichever of these your database has not had yet, in this order. Each runs once and must not be run on a database created from the current `db/schema.sql` and `db/tenant-features.sql`:
+
+1. `db/add-manager-role.sql` adds `users.role`. Skip it if `users` already has a `role` column.
+2. `db/upgrade-rooms-staff-audit.sql` adds staff roles and permissions, room type and capacity (existing rooms start with a capacity equal to the number of tenants already in them), and the `audit_log` table.
 
 After creating or upgrading the account schema, run `mysql -u <admin-user> -p boarding_system < db/tenant-features.sql` to create the tenant tables. For an existing database, check that `users.email` has the same type, character set and collation as `tenant_rooms.user_email` in the script before applying it. Back up and adapt the schema if necessary. The script does not populate rooms or payments.
 
-## Manager screen
+## Roles, rooms and the history
 
-New accounts are always tenants. To make a manager, register the account in the app, then promote it once in MySQL:
+Every account has a role:
 
-```sql
-USE boarding_system;
-UPDATE users SET role = 'manager' WHERE email = 'manager@example.com';
-```
+| Role | What it can do |
+| --- | --- |
+| tenant | The tenant dashboard: choose a free room, see payments, submit maintenance requests. New sign-ups are always tenants. |
+| staff | Only the areas it was given: manage rooms, assign rooms, record payments, handle maintenance requests, view history. |
+| manager | All five areas above. Cannot manage accounts. |
+| admin | Everything a manager can do, plus the **Accounts** tab: see every tenant and staff account, create staff and manager accounts, and change anyone's access. |
 
-Logging in with that account opens the manager dashboard, which shows tenant, room, open-request and this-month-collected totals and has four tabs:
+Every staff role opens the same dashboard, which shows only the tabs and totals that account may use. Permissions are read from the database on every action, so a change takes effect immediately.
 
-- **Maintenance requests**: filter by status, read a request in full, and set it to `Open`, `In Progress`, `Resolved` or `Closed`. Open requests are listed first.
-- **Tenants**: see every registered tenant and assign, move or remove their room.
-- **Rooms**: add rooms, edit number, rent and description, and delete rooms that have no tenants.
-- **Payments**: record a rent payment for a tenant (amount, date received, note) and delete a mistaken record.
+### The first administrator
 
-Every manager action re-checks the manager role in the database. The desktop application connects to MySQL directly, so this protects the screens, not the database from someone who holds its credentials. Give tenants' machines a database user with only the access the application needs. The tenant screen shows only the logged-in email's records. There is no online payment processing.
-
-The desktop application connects directly to the database using the configured database account. The app's screen filters are not a security boundary against someone with access to those credentials; use a server with per-user authorization before exposing this to untrusted users.
-
-Set these environment variables before starting the application:
-
-<!-- /coderabbit-ai-generated:v1 -->
-
-- `BOARDING_DB_USER`: the database user.
-- `BOARDING_DB_PASSWORD`: the database password (an empty value is allowed).
-- `BOARDING_DB_URL`: optional JDBC URL; defaults to `jdbc:mysql://localhost:3306/boarding_system`.
-
-The application also reads these settings from `%USERPROFILE%\.boarding-house\database.properties` (the same property names, one `NAME=value` per line), so it still works when the IDE was opened before the environment variables were added.
-
-Business rules:
-
-- An email is the login identifier and is stored and matched in lowercase.
-- A username must be unique and contain 1 to 100 characters.
-- A password must contain 8 to 256 characters.
-- One registered user can be assigned one room; several tenants may share a room. A room with tenants cannot be deleted.
-- Rent payments are records only; the application does not collect or process payments.
-- Maintenance requests begin as `Open` and may be changed by a manager to `In Progress`, `Resolved`, or `Closed`.
-- Tenants can only view their own room, payments, and maintenance requests.
-
-The manager screen covers all of the following; the SQL is only needed for scripting or bulk loading. Example room assignment after registering an account:
+Administrators cannot be created from the app. Register the account in the app, then promote it once in MySQL:
 
 ```sql
 USE boarding_system;
-
-INSERT INTO rooms (room_number, description, monthly_rent)
-VALUES ('101', 'Ground-floor room', 2500.00);
-
-INSERT INTO tenant_rooms (user_email, room_id)
-VALUES (
-    'tenant@example.com',
-    (SELECT id FROM rooms WHERE room_number = '101')
-);
-
-INSERT INTO rent_payments (user_email, amount, paid_on, note)
-VALUES ('tenant@example.com', 2500.00, '2026-12-01', 'December rent');
+UPDATE users SET role = 'admin' WHERE email = 'admin@example.com';
 ```
 
-Use the exact email entered during registration. The application normalizes it to lowercase.
+From then on the admin creates staff and managers on the **Accounts** tab (email, username, a temporary password, a role and, for staff, which permissions they get) or changes an existing account's access. Admin accounts and your own account cannot be changed from the app.
 
-Example maintenance-status update:
+### Rooms: type, capacity and who can choose
 
-```sql
-USE boarding_system;
-UPDATE maintenance_requests
-SET status = 'Resolved'
-WHERE id = 1;
-```
+- Each room has a **type** (Standard or Premium), a **capacity** from 1 to 20 and its own monthly rent. Capacity 1 is a **private** room; 2 or more is **shared**.
+- A room can never hold more tenants than its capacity. The limit is checked in the database transaction that places the tenant, with the room locked, so two people cannot take the last space at the same time. A room's capacity cannot be set below the number of tenants in it, and a room with tenants cannot be deleted.
+- A tenant who has no room sees **Choose your room**: the rooms that still have space, filterable by type and private/shared. After choosing, only a manager (or staff allowed to assign rooms) can move them.
+
+### History
+
+Every change made through the app is written to `audit_log` in the same transaction as the change: who did it, what, and when. Rooms added, edited or deleted, rooms assigned, chosen or removed, payments recorded or deleted, request status changes, account creation and access changes. Staff with the *View history* permission see the latest 500 entries on the **History** tab. A change that fails writes nothing, and if the history line cannot be written the change is undone.
+
+The dashboard guards the screens only. The desktop application connects to MySQL directly, so this does not protect the database from someone who holds its credentials. Give tenants' machines a database user with only the access the application needs. There is no online payment processing.
 
 ## First-time use
 
@@ -104,10 +76,10 @@ WHERE id = 1;
 2. Run the account and tenant SQL scripts.
 3. Configure `BOARDING_DB_USER` and `BOARDING_DB_PASSWORD`.
 4. Open the application and create an account from the Sign Up screen.
-5. Promote one account to manager with the `UPDATE users SET role = 'manager'` statement above.
-6. Log in as the manager, add rooms on the Rooms tab, assign tenants on the Tenants tab, and record payments on the Payments tab.
-7. Log in as a tenant to see the room and payments on the tenant dashboard.
-8. Submit a maintenance request from the tenant dashboard; the manager updates its status on the Maintenance requests tab.
+5. Promote one account to administrator with the `UPDATE users SET role = 'admin'` statement above.
+6. Log in as the admin. On the Rooms tab add rooms (type, capacity, rent). On the Accounts tab create staff or manager accounts and choose what each may do.
+7. Log in as a tenant: choose a free room, then see payments and submit maintenance requests.
+8. Staff and managers assign rooms, record payments and update requests; the History tab shows who changed what.
 
 ## Troubleshooting
 
@@ -116,7 +88,7 @@ The login and tenant screens explain common setup problems in the window itself:
 - *database settings are missing*: set `BOARDING_DB_USER` and `BOARDING_DB_PASSWORD`.
 - *MySQL is not reachable*: start MySQL and check `BOARDING_DB_URL`. Connections give up after 8 seconds.
 - *the database does not exist* or *required tables are missing*: run `db/schema.sql` and `db/tenant-features.sql`.
-- *the tables are out of date*: on an older database run `db/add-manager-role.sql` (see Database setup).
+- *the tables are out of date*: on an older database run the upgrade scripts listed under *Upgrading an existing database*.
 - *the configured MySQL user lacks the required permission*: grant the application user access to `boarding_system`.
 
 Database work runs in the background, so the window stays responsive while it waits.

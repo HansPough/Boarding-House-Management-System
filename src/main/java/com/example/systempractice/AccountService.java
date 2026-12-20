@@ -13,9 +13,23 @@ public class AccountService {
     public AccountService(ConnectionFactory connections) { this.connections = connections; }
 
     public enum Role {
-        TENANT, MANAGER;
-        /** Anything other than 'manager' is treated as a tenant, so unknown values get the least access. */
-        static Role fromDatabase(String value) { return value != null && value.trim().equalsIgnoreCase("manager") ? MANAGER : TENANT; }
+        TENANT, STAFF, MANAGER, ADMIN;
+        /** Anything unrecognised is treated as a tenant, so unknown values get the least access. */
+        static Role fromDatabase(String value) {
+            if (value == null) return TENANT;
+            return switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "admin" -> ADMIN;
+                case "manager" -> MANAGER;
+                case "staff" -> STAFF;
+                default -> TENANT;
+            };
+        }
+        String toDatabase() { return name().toLowerCase(Locale.ROOT); }
+        public boolean isStaff() { return this != TENANT; }
+    }
+
+    static boolean isValidEmail(String normalizedEmail) {
+        return normalizedEmail != null && normalizedEmail.length() <= 254 && normalizedEmail.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
     }
 
     public enum SignupResult { CREATED, INVALID_EMAIL, INVALID_USERNAME, INVALID_PASSWORD, USERNAME_TAKEN, EMAIL_TAKEN }

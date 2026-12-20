@@ -15,13 +15,15 @@ class TenantServiceTest {
         try (Connection c = DriverManager.getConnection(URL)) {
             var s = c.createStatement();
             s.execute("DROP ALL OBJECTS");
-            s.execute("CREATE TABLE users (email VARCHAR(254) PRIMARY KEY)");
-            s.execute("CREATE TABLE rooms (id BIGINT PRIMARY KEY, room_number VARCHAR(50), description VARCHAR(500), monthly_rent DECIMAL(10,2))");
+            s.execute("CREATE TABLE users (email VARCHAR(254) PRIMARY KEY, role VARCHAR(20) NOT NULL DEFAULT 'tenant')");
+            s.execute("CREATE TABLE rooms (id BIGINT PRIMARY KEY, room_number VARCHAR(50), description VARCHAR(500), monthly_rent DECIMAL(10,2), room_type VARCHAR(20) NOT NULL DEFAULT 'Standard', capacity INT NOT NULL DEFAULT 1)");
             s.execute("CREATE TABLE tenant_rooms (user_email VARCHAR(254) PRIMARY KEY REFERENCES users(email), room_id BIGINT REFERENCES rooms(id))");
             s.execute("CREATE TABLE rent_payments (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), amount DECIMAL(10,2), paid_on DATE, note VARCHAR(500))");
             s.execute("CREATE TABLE maintenance_requests (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), description VARCHAR(1000), status VARCHAR(30) DEFAULT 'Open', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
-            s.execute("INSERT INTO users VALUES ('one@example.com'), ('two@example.com')");
-            s.execute("INSERT INTO rooms VALUES (1, '101', 'First floor', 250.00)");
+            s.execute("CREATE TABLE audit_log (id BIGINT AUTO_INCREMENT PRIMARY KEY, occurred_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, actor_email VARCHAR(254), action VARCHAR(60), details VARCHAR(500))");
+            s.execute("INSERT INTO users (email) VALUES ('one@example.com'), ('two@example.com'), ('three@example.com')");
+            s.execute("INSERT INTO users VALUES ('boss@example.com', 'manager')");
+            s.execute("INSERT INTO rooms VALUES (1, '101', 'First floor', 250.00, 'Standard', 1), (2, '201', 'Suite', 900.00, 'Premium', 2), (3, '202', 'Twin', 400.00, 'Standard', 2)");
             s.execute("INSERT INTO tenant_rooms VALUES ('one@example.com', 1)");
             s.execute("INSERT INTO rent_payments (user_email, amount, paid_on, note) VALUES ('one@example.com', 200.00, '2026-01-01', 'January'), ('two@example.com', 300.00, '2026-02-01', '')");
         }
@@ -73,5 +75,63 @@ class TenantServiceTest {
         assertTrue(dashboard.room().isEmpty());
         assertTrue(dashboard.payments().isEmpty());
         assertTrue(dashboard.requests().isEmpty());
+    }
+
+    @Test void roomDetailsIncludeTypeAndKind() throws Exception {
+        var room = service.room("one@example.com").orElseThrow();
+        assertEquals("Standard", room.roomType());
+        assertEquals("Private", room.kind());
+    }
+
+    @Test void availableRoomsListsOnlyRoomsWithFreeSpace() throws Exception {
+        var rooms = service.availableRooms();
+        // 101 is private and taken; 201 and 202 are empty shared rooms
+        assertEquals(java.util.List.of("202", "201"), rooms.stream().map(TenantService.RoomOption::number).toList()); // cheapest first
+        assertEquals("Shared", rooms.get(0).kind());
+        assertEquals(2, rooms.get(0).freeSpaces());
+        service.selectRoom("two@example.com", 3);
+        assertEquals(1, service.availableRooms().stream().filter(r -> r.number().equals("202")).findFirst().orElseThrow().freeSpaces());
+    }
+
+    @Test void dashboardOffersRoomsOnlyWhileTheTenantHasNone() throws Exception {
+        assertTrue(service.dashboard("one@example.com").availableRooms().isEmpty());
+        assertEquals(2, service.dashboard("two@example.com").availableRooms().size());
+    }
+
+    @Test void tenantCanChooseARoomAndItIsRecordedInTheHistory() throws Exception {
+        service.selectRoom(" TWO@example.com ", 2);
+        assertEquals("201", service.room("two@example.com").orElseThrow().number());
+        try (Connection c = DriverManager.getConnection(URL); var rs = c.createStatement().executeQuery("SELECT actor_email, action FROM audit_log")) {
+            assertTrue(rs.next());
+            assertEquals("two@example.com", rs.getString(1));
+            assertEquals("Room chosen", rs.getString(2));
+            assertFalse(rs.next());
+        }
+    }
+
+    @Test void fullRoomsAndSecondChoicesAreRefused() throws Exception {
+        var full = assertThrows(IllegalArgumentException.class, () -> service.selectRoom("two@example.com", 1)); // 101 is private and taken
+        assertEquals("Room 101 is full.", full.getMessage());
+        service.selectRoom("two@example.com", 2);
+        service.selectRoom("three@example.com", 2); // a shared room takes two
+        service.submitRequest("one@example.com", "x");
+        var again = assertThrows(IllegalArgumentException.class, () -> service.selectRoom("two@example.com", 3));
+        assertTrue(again.getMessage().contains("already have a room"));
+        assertThrows(IllegalArgumentException.class, () -> service.selectRoom("boss@example.com", 3)); // staff are not tenants
+        assertThrows(IllegalArgumentException.class, () -> service.selectRoom("two@example.com", 999)); // unknown room (and already has one)
+        // nothing leaked into the history for refused attempts
+        try (Connection c = DriverManager.getConnection(URL); var rs = c.createStatement().executeQuery("SELECT COUNT(*) FROM audit_log")) {
+            rs.next();
+            assertEquals(2, rs.getInt(1));
+        }
+    }
+
+    @Test void theLastSpaceCanOnlyBeTakenOnce() throws Exception {
+        service.selectRoom("two@example.com", 2);
+        service.selectRoom("three@example.com", 2);
+        try (Connection c = DriverManager.getConnection(URL)) { c.createStatement().execute("INSERT INTO users (email) VALUES ('four@example.com')"); }
+        var e = assertThrows(IllegalArgumentException.class, () -> service.selectRoom("four@example.com", 2));
+        assertEquals("Room 201 is full.", e.getMessage());
+        assertTrue(service.room("four@example.com").isEmpty());
     }
 }

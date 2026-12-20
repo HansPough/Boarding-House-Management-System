@@ -32,6 +32,10 @@
                                 <Label fx:id="roomNumberLabel" styleClass="stat-value" />
                             </VBox>
                             <VBox spacing="3">
+                                <Label text="TYPE" styleClass="stat-caption" />
+                                <Label fx:id="roomTypeLabel" styleClass="stat-value" />
+                            </VBox>
+                            <VBox spacing="3">
                                 <Label text="MONTHLY RENT" styleClass="stat-caption" />
                                 <Label fx:id="roomRentLabel" styleClass="stat-value" />
                             </VBox>
@@ -41,6 +45,28 @@
                             </VBox>
                         </HBox>
                         <Label fx:id="roomEmptyLabel" text="Loading..." styleClass="empty-label" wrapText="true" />
+                    </VBox>
+
+                    <!-- Choose a room (only while the tenant has none) -->
+                    <VBox fx:id="roomChoiceCard" styleClass="card" spacing="10" visible="false" managed="false">
+                        <Label text="Choose your room" styleClass="card-title" />
+                        <Label text="Pick a room that still has space. Private rooms hold one person; shared rooms hold several. Once you choose, only your manager can change it." styleClass="field-help" wrapText="true" />
+                        <HBox spacing="12" alignment="BOTTOM_LEFT">
+                            <VBox spacing="6" prefWidth="150">
+                                <Label text="Room type" styleClass="field-label" />
+                                <ComboBox fx:id="typeFilter" maxWidth="Infinity" />
+                            </VBox>
+                            <VBox spacing="6" prefWidth="150">
+                                <Label text="Private or shared" styleClass="field-label" />
+                                <ComboBox fx:id="kindFilter" maxWidth="Infinity" />
+                            </VBox>
+                        </HBox>
+                        <TableView fx:id="availableRoomTable" prefHeight="230" minHeight="230" />
+                        <HBox alignment="CENTER_LEFT" spacing="12">
+                            <Label fx:id="roomChoiceHint" text="Select a room to continue." styleClass="field-help" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
+                            <Button fx:id="chooseRoomButton" text="Choose this room" styleClass="primary-button" onAction="#chooseRoom" />
+                        </HBox>
+                        <Label fx:id="roomMessageLabel" wrapText="true" maxWidth="Infinity" visible="false" managed="false" />
                     </VBox>
 
                     <!-- Payments -->

@@ -7,8 +7,11 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.ReadOnlyStringWrapper;
@@ -18,35 +21,53 @@ import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DatePicker;
 import javafx.scene.control.Label;
+import javafx.scene.control.PasswordField;
+import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
+/** The dashboard for staff, managers and administrators. Tabs and totals appear only for what the account may do. */
 public class ManagerController {
     @FunctionalInterface private interface SqlAction { void run() throws SQLException; }
 
     private ManagerService service;
     private String email;
+    private Access appliedAccess;
     private final BooleanProperty busy = new SimpleBooleanProperty(false);
     private final ObservableList<ManagerService.RequestRow> requests = FXCollections.observableArrayList();
     private final FilteredList<ManagerService.RequestRow> visibleRequests = new FilteredList<>(requests);
+    private final ObservableList<ManagerService.AccountRow> accounts = FXCollections.observableArrayList();
+    private final FilteredList<ManagerService.AccountRow> visibleAccounts = new FilteredList<>(accounts);
 
     @FXML private Label captionLabel;
     @FXML private Label welcomeLabel;
     @FXML private Button refreshButton;
     @FXML private Button logoutButton;
+    @FXML private VBox statTenants;
+    @FXML private VBox statRooms;
+    @FXML private VBox statRequests;
+    @FXML private VBox statCollected;
     @FXML private Label tenantCountLabel;
     @FXML private Label roomCountLabel;
     @FXML private Label openRequestCountLabel;
     @FXML private Label collectedLabel;
     @FXML private Label messageLabel;
     @FXML private TabPane tabs;
+    @FXML private Tab requestsTab;
+    @FXML private Tab tenantsTab;
+    @FXML private Tab roomsTab;
+    @FXML private Tab paymentsTab;
+    @FXML private Tab historyTab;
+    @FXML private Tab accountsTab;
     // maintenance requests
     @FXML private ComboBox<String> requestFilter;
     @FXML private TableView<ManagerService.RequestRow> requestTable;
@@ -61,6 +82,8 @@ public class ManagerController {
     // rooms
     @FXML private TableView<ManagerService.RoomRow> roomTable;
     @FXML private TextField roomNumberField;
+    @FXML private ComboBox<String> roomTypeChoice;
+    @FXML private TextField roomCapacityField;
     @FXML private TextField roomRentField;
     @FXML private TextField roomDescriptionField;
     @FXML private Button addRoomButton;
@@ -75,27 +98,66 @@ public class ManagerController {
     @FXML private Button recordPaymentButton;
     @FXML private TableView<ManagerService.PaymentRow> paymentTable;
     @FXML private Button deletePaymentButton;
+    // history
+    @FXML private TableView<ManagerService.HistoryRow> historyTable;
+    // accounts
+    @FXML private ComboBox<String> accountFilter;
+    @FXML private TableView<ManagerService.AccountRow> accountTable;
+    @FXML private TextField accountEmailField;
+    @FXML private TextField accountUsernameField;
+    @FXML private PasswordField accountPasswordField;
+    @FXML private ComboBox<String> accountRoleChoice;
+    @FXML private CheckBox permRooms;
+    @FXML private CheckBox permTenants;
+    @FXML private CheckBox permPayments;
+    @FXML private CheckBox permRequests;
+    @FXML private CheckBox permHistory;
+    @FXML private Button createAccountButton;
+    @FXML private Button saveAccessButton;
+    @FXML private Button clearAccountButton;
 
     @FXML private void initialize() {
         buildRequestTable();
         buildTenantTable();
         buildRoomTable();
         buildPaymentTable();
+        buildHistoryTable();
+        buildAccountTable();
 
         requestFilter.getItems().setAll("All", "Open", "In Progress", "Resolved", "Closed");
         requestFilter.setValue("All");
         requestFilter.valueProperty().addListener((obs, old, value) ->
                 visibleRequests.setPredicate(r -> value == null || value.equals("All") || value.equals(r.status())));
         statusChoice.getItems().setAll(ManagerService.STATUSES);
-        roomChoice.setConverter(Ui.labels(r -> "Room " + r.number() + "  (" + Formats.money(r.monthlyRent()) + ")"));
+        roomChoice.setConverter(Ui.labels(r -> "Room " + r.number() + "  \u00b7  " + r.roomType() + "  \u00b7  " + r.kind()
+                + "  \u00b7  " + r.occupants() + "/" + r.capacity() + "  \u00b7  " + Formats.money(r.monthlyRent())));
         tenantChoice.setConverter(Ui.labels(ManagerService.TenantRow::email));
         paymentDatePicker.setValue(LocalDate.now());
+        roomTypeChoice.getItems().setAll(ManagerService.ROOM_TYPES);
+        roomTypeChoice.setValue("Standard");
+        roomCapacityField.setText("1");
+        accountFilter.getItems().setAll("All", "Tenants", "Staff", "Managers", "Admins");
+        accountFilter.setValue("All");
+        accountFilter.valueProperty().addListener((obs, old, value) -> visibleAccounts.setPredicate(a -> switch (value == null ? "All" : value) {
+            case "Tenants" -> a.role() == AccountService.Role.TENANT;
+            case "Staff" -> a.role() == AccountService.Role.STAFF;
+            case "Managers" -> a.role() == AccountService.Role.MANAGER;
+            case "Admins" -> a.role() == AccountService.Role.ADMIN;
+            default -> true;
+        }));
+        accountRoleChoice.getItems().setAll("Tenant", "Staff", "Manager");
+        accountRoleChoice.setValue("Staff");
+        for (CheckBox box : permissionBoxes()) box.disableProperty().bind(accountRoleChoice.valueProperty().isNotEqualTo("Staff"));
 
         Ui.limit(roomNumberField, 50);
+        Ui.limit(roomCapacityField, 2);
         Ui.limit(roomRentField, 14);
         Ui.limit(roomDescriptionField, 500);
         Ui.limit(paymentAmountField, 14);
         Ui.limit(paymentNoteField, 500);
+        Ui.limit(accountEmailField, 254);
+        Ui.limit(accountUsernameField, 100);
+        Ui.limit(accountPasswordField, 256);
 
         // selecting a request shows it in full and preselects its status
         requestTable.getSelectionModel().selectedItemProperty().addListener((obs, old, r) -> {
@@ -107,14 +169,31 @@ public class ManagerController {
         roomTable.getSelectionModel().selectedItemProperty().addListener((obs, old, r) -> {
             if (r == null) return;
             roomNumberField.setText(r.number());
+            roomTypeChoice.setValue(r.roomType());
+            roomCapacityField.setText(String.valueOf(r.capacity()));
             roomRentField.setText(r.monthlyRent().toPlainString());
             roomDescriptionField.setText(r.description() == null ? "" : r.description());
+        });
+        // selecting an account fills the access form
+        accountTable.getSelectionModel().selectedItemProperty().addListener((obs, old, a) -> {
+            if (a == null) return;
+            accountEmailField.setText(a.email());
+            accountUsernameField.setText(a.username());
+            accountPasswordField.clear();
+            accountRoleChoice.setValue(a.role() == AccountService.Role.TENANT ? "Tenant" : a.role() == AccountService.Role.STAFF ? "Staff" : "Manager");
+            Set<Permission> granted = a.role() == AccountService.Role.STAFF ? Permission.parse(a.permissions()) : EnumSet.noneOf(Permission.class);
+            permRooms.setSelected(granted.contains(Permission.ROOMS));
+            permTenants.setSelected(granted.contains(Permission.TENANTS));
+            permPayments.setSelected(granted.contains(Permission.PAYMENTS));
+            permRequests.setSelected(granted.contains(Permission.REQUESTS));
+            permHistory.setSelected(granted.contains(Permission.HISTORY));
         });
 
         var requestSel = requestTable.getSelectionModel().selectedItemProperty();
         var tenantSel = tenantTable.getSelectionModel().selectedItemProperty();
         var roomSel = roomTable.getSelectionModel().selectedItemProperty();
         var paymentSel = paymentTable.getSelectionModel().selectedItemProperty();
+        var accountSel = accountTable.getSelectionModel().selectedItemProperty();
         refreshButton.disableProperty().bind(busy);
         applyStatusButton.disableProperty().bind(requestSel.isNull().or(statusChoice.valueProperty().isNull()).or(busy));
         assignButton.disableProperty().bind(tenantSel.isNull().or(roomChoice.valueProperty().isNull()).or(busy));
@@ -125,7 +204,14 @@ public class ManagerController {
         deleteRoomButton.disableProperty().bind(roomSel.isNull().or(busy));
         recordPaymentButton.disableProperty().bind(busy);
         deletePaymentButton.disableProperty().bind(paymentSel.isNull().or(busy));
+        createAccountButton.disableProperty().bind(busy);
+        // admins are never changed here, and nobody can change their own access
+        saveAccessButton.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> accountSel.get() == null || accountSel.get().role() == AccountService.Role.ADMIN
+                        || accountSel.get().email().equals(email), accountSel).or(busy));
     }
+
+    private List<CheckBox> permissionBoxes() { return List.of(permRooms, permTenants, permPayments, permRequests, permHistory); }
 
     public void setEmail(String email) {
         this.email = AccountService.normalizeEmail(email);
@@ -172,6 +258,7 @@ public class ManagerController {
     }
 
     private void render(ManagerService.Overview data) {
+        applyAccess(data.access());
         String tenantKey = tenantChoice.getValue() == null ? null : tenantChoice.getValue().email();
         Long roomKey = roomChoice.getValue() == null ? null : roomChoice.getValue().id();
 
@@ -179,18 +266,56 @@ public class ManagerController {
         replace(tenantTable, tenantTable.getItems(), data.tenants(), ManagerService.TenantRow::email);
         replace(roomTable, roomTable.getItems(), data.rooms(), ManagerService.RoomRow::id);
         replace(paymentTable, paymentTable.getItems(), data.payments(), ManagerService.PaymentRow::id);
-        roomChoice.getItems().setAll(data.rooms());
+        replace(historyTable, historyTable.getItems(), data.history(), ManagerService.HistoryRow::id);
+        replace(accountTable, accounts, data.accounts(), ManagerService.AccountRow::email);
+        List<ManagerService.RoomRow> withSpace = data.rooms().stream().filter(r -> r.freeSpaces() > 0).toList();
+        roomChoice.getItems().setAll(withSpace);
         tenantChoice.getItems().setAll(data.tenants());
-        roomChoice.setValue(data.rooms().stream().filter(r -> Long.valueOf(r.id()).equals(roomKey)).findFirst().orElse(null));
+        roomChoice.setValue(withSpace.stream().filter(r -> Long.valueOf(r.id()).equals(roomKey)).findFirst().orElse(null));
         tenantChoice.setValue(data.tenants().stream().filter(t -> t.email().equals(tenantKey)).findFirst().orElse(null));
 
-        long occupied = data.rooms().stream().filter(r -> r.occupants() > 0).count();
+        int taken = data.rooms().stream().mapToInt(ManagerService.RoomRow::occupants).sum();
+        int spaces = data.rooms().stream().mapToInt(ManagerService.RoomRow::capacity).sum();
         tenantCountLabel.setText(String.valueOf(data.tenants().size()));
-        roomCountLabel.setText(occupied + " / " + data.rooms().size());
+        roomCountLabel.setText(taken + " / " + spaces);
         openRequestCountLabel.setText(String.valueOf(data.requests().stream().filter(r -> "Open".equals(r.status())).count()));
         collectedLabel.setText(Formats.money(data.collectedThisMonth()));
-        captionLabel.setText("Manager dashboard  \u00b7  updated "
+        captionLabel.setText(dashboardName(data.access()) + "  \u00b7  updated "
                 + DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(LocalTime.now()));
+    }
+
+    private static String dashboardName(Access access) {
+        return switch (access.role()) {
+            case ADMIN -> "Admin dashboard";
+            case MANAGER -> "Manager dashboard";
+            default -> "Staff dashboard";
+        };
+    }
+
+    /** Shows only the tabs and totals this account may use. */
+    private void applyAccess(Access access) {
+        if (access.equals(appliedAccess)) return;
+        appliedAccess = access;
+        List<Tab> allowed = new java.util.ArrayList<>();
+        if (access.has(Permission.REQUESTS)) allowed.add(requestsTab);
+        if (access.has(Permission.TENANTS)) allowed.add(tenantsTab);
+        if (access.has(Permission.ROOMS)) allowed.add(roomsTab);
+        if (access.has(Permission.PAYMENTS)) allowed.add(paymentsTab);
+        if (access.has(Permission.HISTORY)) allowed.add(historyTab);
+        if (access.isAdmin()) allowed.add(accountsTab);
+        tabs.getTabs().setAll(allowed);
+        show(statTenants, access.has(Permission.TENANTS));
+        show(statRooms, access.has(Permission.ROOMS) || access.has(Permission.TENANTS));
+        show(statRequests, access.has(Permission.REQUESTS));
+        show(statCollected, access.has(Permission.PAYMENTS));
+        if (allowed.isEmpty()) {
+            Ui.message(messageLabel, "Your account has no permissions yet. Ask an administrator to give you access.", Ui.Kind.INFO);
+        }
+    }
+
+    private static void show(VBox box, boolean visible) {
+        box.setVisible(visible);
+        box.setManaged(visible);
     }
 
     /** Swaps the rows but keeps the same row selected (matched by key) so work isn't interrupted. */
@@ -235,22 +360,30 @@ public class ManagerController {
 
     @FXML private void onAddRoom() {
         BigDecimal rent;
+        int capacity;
         try { rent = Formats.parseAmount(roomRentField.getText()); }
         catch (IllegalArgumentException e) { Ui.message(messageLabel, "Monthly rent: " + e.getMessage(), Ui.Kind.ERROR); return; }
+        try { capacity = parseCapacity(roomCapacityField.getText()); }
+        catch (IllegalArgumentException e) { Ui.message(messageLabel, e.getMessage(), Ui.Kind.ERROR); return; }
         String number = roomNumberField.getText();
         String description = roomDescriptionField.getText();
-        act(() -> service.addRoom(number, description, rent), "Room " + number.trim() + " added.", this::clearRoomForm);
+        String type = roomTypeChoice.getValue();
+        act(() -> service.addRoom(number, description, rent, type, capacity), "Room " + number.trim() + " added.", this::clearRoomForm);
     }
 
     @FXML private void onSaveRoom() {
         var room = roomTable.getSelectionModel().getSelectedItem();
         if (room == null) return;
         BigDecimal rent;
+        int capacity;
         try { rent = Formats.parseAmount(roomRentField.getText()); }
         catch (IllegalArgumentException e) { Ui.message(messageLabel, "Monthly rent: " + e.getMessage(), Ui.Kind.ERROR); return; }
+        try { capacity = parseCapacity(roomCapacityField.getText()); }
+        catch (IllegalArgumentException e) { Ui.message(messageLabel, e.getMessage(), Ui.Kind.ERROR); return; }
         String number = roomNumberField.getText();
         String description = roomDescriptionField.getText();
-        act(() -> service.updateRoom(room.id(), number, description, rent), "Room " + number.trim() + " updated.", null);
+        String type = roomTypeChoice.getValue();
+        act(() -> service.updateRoom(room.id(), number, description, rent, type, capacity), "Room " + number.trim() + " updated.", null);
     }
 
     @FXML private void onDeleteRoom() {
@@ -265,8 +398,21 @@ public class ManagerController {
     private void clearRoomForm() {
         roomTable.getSelectionModel().clearSelection();
         roomNumberField.clear();
+        roomTypeChoice.setValue("Standard");
+        roomCapacityField.setText("1");
         roomRentField.clear();
         roomDescriptionField.clear();
+    }
+
+    static int parseCapacity(String text) {
+        String message = "Capacity must be a whole number from 1 to " + ManagerService.MAX_CAPACITY + ".";
+        try {
+            int value = Integer.parseInt(text == null ? "" : text.trim());
+            if (value < 1 || value > ManagerService.MAX_CAPACITY) throw new IllegalArgumentException(message);
+            return value;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(message);
+        }
     }
 
     // ---------- payments ----------
@@ -293,6 +439,55 @@ public class ManagerController {
         String what = Formats.money(payment.amount()) + " from " + payment.email() + " on " + Formats.date(payment.paidOn());
         if (!Ui.confirm(paymentTable.getScene().getWindow(), "Delete the payment record of " + what + "? This cannot be undone.", "Delete payment")) return;
         act(() -> service.deletePayment(payment.id()), "Payment record deleted.", null);
+    }
+
+    // ---------- accounts (administrators) ----------
+
+    private AccountService.Role chosenRole() {
+        return switch (accountRoleChoice.getValue() == null ? "" : accountRoleChoice.getValue()) {
+            case "Staff" -> AccountService.Role.STAFF;
+            case "Manager" -> AccountService.Role.MANAGER;
+            default -> AccountService.Role.TENANT;
+        };
+    }
+
+    private Set<Permission> chosenPermissions() {
+        Set<Permission> set = EnumSet.noneOf(Permission.class);
+        if (permRooms.isSelected()) set.add(Permission.ROOMS);
+        if (permTenants.isSelected()) set.add(Permission.TENANTS);
+        if (permPayments.isSelected()) set.add(Permission.PAYMENTS);
+        if (permRequests.isSelected()) set.add(Permission.REQUESTS);
+        if (permHistory.isSelected()) set.add(Permission.HISTORY);
+        return set;
+    }
+
+    @FXML private void onCreateAccount() {
+        String newEmail = accountEmailField.getText();
+        String username = accountUsernameField.getText();
+        String password = accountPasswordField.getText();
+        AccountService.Role role = chosenRole();
+        Set<Permission> permissions = chosenPermissions();
+        act(() -> service.createStaffAccount(newEmail, username, password, role, permissions),
+                "Account created for " + AccountService.normalizeEmail(newEmail) + ". Ask them to change the temporary password.", this::clearAccountForm);
+    }
+
+    @FXML private void onSaveAccess() {
+        var account = accountTable.getSelectionModel().getSelectedItem();
+        if (account == null) return;
+        AccountService.Role role = chosenRole();
+        Set<Permission> permissions = chosenPermissions();
+        act(() -> service.setAccountAccess(account.email(), role, permissions), "Access updated for " + account.email() + ".", null);
+    }
+
+    @FXML private void onClearAccount() { clearAccountForm(); }
+
+    private void clearAccountForm() {
+        accountTable.getSelectionModel().clearSelection();
+        accountEmailField.clear();
+        accountUsernameField.clear();
+        accountPasswordField.clear();
+        accountRoleChoice.setValue("Staff");
+        for (CheckBox box : permissionBoxes()) box.setSelected(false);
     }
 
     // ---------- navigation ----------
@@ -341,12 +536,14 @@ public class ManagerController {
     }
 
     private void buildRoomTable() {
-        TableColumn<ManagerService.RoomRow, String> rent = fixed(numeric(column("Monthly rent", 150, r -> Formats.money(r.monthlyRent()))), 150);
+        TableColumn<ManagerService.RoomRow, String> rent = fixed(numeric(column("Monthly rent", 140, r -> Formats.money(r.monthlyRent()))), 140);
         roomTable.getColumns().setAll(List.of(
-                fixed(column("Room", 100, ManagerService.RoomRow::number), 100),
+                fixed(column("Room", 90, ManagerService.RoomRow::number), 90),
+                fixed(column("Type", 100, ManagerService.RoomRow::roomType), 100),
+                fixed(column("Kind", 90, ManagerService.RoomRow::kind), 90),
+                fixed(column("People", 90, r -> r.occupants() + " / " + r.capacity()), 90),
                 rent,
-                fixed(column("Tenants", 90, r -> String.valueOf(r.occupants())), 90),
-                column("Description", 420, r -> r.description() == null ? "" : r.description())));
+                column("Description", 360, r -> r.description() == null ? "" : r.description())));
         roomTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
         roomTable.setPlaceholder(new Label("No rooms yet. Add one below."));
     }
@@ -361,6 +558,42 @@ public class ManagerController {
         paymentTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
         paymentTable.setPlaceholder(new Label("No payments recorded yet."));
     }
+
+    private void buildHistoryTable() {
+        DateTimeFormatter when = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT);
+        historyTable.getColumns().setAll(List.of(
+                fixed(column("When", 175, r -> when.format(r.when())), 175),
+                fixed(column("Who", 200, ManagerService.HistoryRow::actor), 200),
+                fixed(column("Action", 160, ManagerService.HistoryRow::action), 160),
+                column("Details", 420, ManagerService.HistoryRow::details)));
+        historyTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+        historyTable.setPlaceholder(new Label("Nothing has been changed yet."));
+    }
+
+    private void buildAccountTable() {
+        accountTable.getColumns().setAll(List.of(
+                column("Email", 260, ManagerService.AccountRow::email),
+                fixed(column("Username", 150, ManagerService.AccountRow::username), 150),
+                fixed(column("Role", 100, a -> capitalise(a.role().name())), 100),
+                column("Access", 380, ManagerController::accessText)));
+        accountTable.setItems(visibleAccounts);
+        accountTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+        accountTable.setPlaceholder(new Label("No accounts."));
+    }
+
+    static String accessText(ManagerService.AccountRow a) {
+        return switch (a.role()) {
+            case ADMIN -> "Everything, including accounts";
+            case MANAGER -> "Everything except accounts";
+            case STAFF -> {
+                Set<Permission> p = Permission.parse(a.permissions());
+                yield p.isEmpty() ? "No permissions yet" : p.stream().map(Permission::label).collect(Collectors.joining(", "));
+            }
+            case TENANT -> a.roomNumber() == null ? "No room yet" : "Room " + a.roomNumber();
+        };
+    }
+
+    private static String capitalise(String name) { return name.charAt(0) + name.substring(1).toLowerCase(); }
 
     /** Keeps a short column at a set width so the wide text column gets the spare room. */
     private static <T> TableColumn<T, String> fixed(TableColumn<T, String> column, double width) {

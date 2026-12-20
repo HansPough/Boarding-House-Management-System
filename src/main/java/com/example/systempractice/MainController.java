@@ -73,7 +73,7 @@ public class MainController {
         try {
             Stage stage = (Stage) loginPane.getScene().getWindow();
             loginPasswordField.clear();
-            if (role == AccountService.Role.MANAGER) {
+            if (role.isStaff()) {
                 ManagerController controller = Ui.show(stage, "manager.fxml");
                 Ui.ensureSize(stage, 1100, 780);
                 controller.setEmail(email);
