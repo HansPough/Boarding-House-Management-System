@@ -40,6 +40,7 @@ public class TenantController {
     @FXML private HBox roomDetails;
     @FXML private Label roomNumberLabel;
     @FXML private Label roomTypeLabel;
+    @FXML private Label roomRentCaption;
     @FXML private Label roomRentLabel;
     @FXML private Label roomDescriptionLabel;
     @FXML private Label roomEmptyLabel;
@@ -50,6 +51,10 @@ public class TenantController {
     @FXML private Label roomChoiceHint;
     @FXML private Button chooseRoomButton;
     @FXML private Label roomMessageLabel;
+    @FXML private HBox rentSummaryBox;
+    @FXML private Label balanceLabel;
+    @FXML private Label balanceHintLabel;
+    @FXML private ComboBox<String> priorityChoice;
     @FXML private Label paymentCountLabel;
     @FXML private VBox paymentRows;
     @FXML private Label paymentEmptyLabel;
@@ -63,6 +68,8 @@ public class TenantController {
 
     @FXML private void initialize() {
         buildRoomChoice();
+        priorityChoice.getItems().setAll(ManagerService.PRIORITIES);
+        priorityChoice.setValue("Normal");
         Ui.limit(requestDescription, MAX_REQUEST_LENGTH);
         requestDescription.textProperty().addListener((obs, old, text) ->
                 requestCounterLabel.setText(text.length() + " / " + MAX_REQUEST_LENGTH));
@@ -99,6 +106,7 @@ public class TenantController {
             return;
         }
         String description = requestDescription.getText();
+        String priority = priorityChoice.getValue() == null ? "Normal" : priorityChoice.getValue();
         if (description == null || description.isBlank()) {
             Ui.message(requestMessageLabel, "Describe the issue before submitting.", Ui.Kind.ERROR);
             requestDescription.requestFocus();
@@ -109,12 +117,13 @@ public class TenantController {
         // A failed reload after a successful insert must not look like a failed submit, or the
         // tenant would resubmit and create a duplicate. The task returns null in that case.
         Callable<TenantService.Dashboard> work = () -> {
-            service.submitRequest(email, description);
+            service.submitRequest(email, description, priority);
             try { return service.dashboard(email); } catch (java.sql.SQLException e) { return null; }
         };
         Async.run(work, dashboard -> {
             setBusy(false);
             requestDescription.clear();
+            priorityChoice.setValue("Normal");
             if (dashboard == null) {
                 Ui.message(requestMessageLabel, "Request submitted, but the list could not be refreshed. Press Refresh.", Ui.Kind.INFO);
             } else {
@@ -140,6 +149,7 @@ public class TenantController {
         data.room().ifPresentOrElse(room -> {
             roomNumberLabel.setText(room.number());
             roomRentLabel.setText(Formats.money(room.monthlyRent()));
+            roomRentCaption.setText(room.capacity() > 1 ? "RENT PER PERSON" : "MONTHLY RENT");
             roomTypeLabel.setText(room.roomType() + "  \u00b7  " + room.kind());
             String description = room.description();
             roomDescriptionLabel.setText(description == null || description.isBlank() ? "-" : description);
@@ -172,6 +182,7 @@ public class TenantController {
         requestCountLabel.setText(requests.isEmpty() ? "" : requests.size() + (requests.size() == 1 ? " request" : " requests"));
         show(requestEmptyLabel, requests.isEmpty());
 
+        renderRent(data.rent());
         captionLabel.setText("Tenant dashboard  \u00b7  updated "
                 + DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(LocalTime.now()));
     }
@@ -198,18 +209,58 @@ public class TenantController {
         return row;
     }
 
+    /** Shows what is owed. Hidden until the tenant has a room (or has ever been charged). */
+    private void renderRent(TenantService.RentSummary rent) {
+        boolean show = rent.movedInOn() != null || rent.due().signum() > 0 || rent.credit().signum() > 0;
+        rentSummaryBox.setVisible(show);
+        rentSummaryBox.setManaged(show);
+        balanceLabel.setText(Formats.money(rent.due()));
+        balanceHintLabel.getStyleClass().removeAll("badge", "badge-overdue", "badge-open", "badge-resolved", "badge-credit", "body-text");
+        if (rent.overdue().signum() > 0) {
+            balanceHintLabel.setText(Formats.money(rent.overdue()) + " is overdue. Rent is due on the 1st and counts as late after the 5th. Please pay your manager as soon as you can.");
+            balanceHintLabel.getStyleClass().add("badge-overdue");
+        } else if (rent.due().signum() > 0) {
+            balanceHintLabel.setText("Rent is due on the 1st of each month. It counts as late after the 5th.");
+            balanceHintLabel.getStyleClass().add("badge-open");
+        } else if (rent.credit().signum() > 0) {
+            balanceHintLabel.setText("You are paid ahead by " + Formats.money(rent.credit()) + ".");
+            balanceHintLabel.getStyleClass().add("badge-credit");
+        } else {
+            balanceHintLabel.setText("You are all paid up.");
+            balanceHintLabel.getStyleClass().add("badge-resolved");
+        }
+        balanceHintLabel.getStyleClass().add("badge");
+    }
+
+    @FXML private void onChangePassword() {
+        PasswordDialog.open(welcomeLabel.getScene().getWindow(), email, text -> Ui.message(pageMessageLabel, text, Ui.Kind.SUCCESS));
+    }
+
     private Node requestRow(TenantService.Request request) {
         Label badge = new Label(request.status());
         badge.getStyleClass().addAll("badge", Ui.badgeClass(request.status()));
         Label date = new Label(Formats.date(request.createdAt().toLocalDate()));
         date.getStyleClass().add("row-date");
-        HBox header = new HBox(10, badge, date);
+        HBox header = new HBox(10, badge);
+        if ("Urgent".equals(request.priority()) || "Low".equals(request.priority())) {
+            Label priority = new Label(request.priority());
+            priority.getStyleClass().addAll("badge", "Urgent".equals(request.priority()) ? "badge-urgent" : "badge-low");
+            header.getChildren().add(priority);
+        }
+        header.getChildren().add(date);
         header.setAlignment(Pos.CENTER_LEFT);
         Label description = new Label(request.description());
         description.getStyleClass().add("body-text");
         description.setWrapText(true);
         description.setMaxWidth(Double.MAX_VALUE);
         VBox row = new VBox(6, header, description);
+        if (request.staffNote() != null && !request.staffNote().isBlank()) {
+            Label note = new Label("Note from staff: " + request.staffNote());
+            note.getStyleClass().add("staff-note");
+            note.setWrapText(true);
+            note.setMaxWidth(Double.MAX_VALUE);
+            row.getChildren().add(note);
+        }
         row.getStyleClass().add("row");
         return row;
     }
@@ -225,7 +276,7 @@ public class TenantController {
         typeFilter.valueProperty().addListener((obs, old, v) -> applyRoomFilter());
         kindFilter.valueProperty().addListener((obs, old, v) -> applyRoomFilter());
 
-        TableColumn<TenantService.RoomOption, String> rent = roomColumn("Monthly rent", 130, r -> Formats.money(r.monthlyRent()));
+        TableColumn<TenantService.RoomOption, String> rent = roomColumn("Rent / month", 175, r -> Formats.rentShort(r.monthlyRent(), r.capacity()));
         rent.setStyle("-fx-alignment: CENTER-RIGHT;");
         rent.getStyleClass().add("numeric-column");
         availableRoomTable.getColumns().setAll(List.of(
@@ -233,14 +284,14 @@ public class TenantController {
                 narrow(roomColumn("Type", 90, TenantService.RoomOption::roomType), 90),
                 narrow(roomColumn("Kind", 80, TenantService.RoomOption::kind), 80),
                 narrow(roomColumn("Free spaces", 105, r -> r.freeSpaces() + " of " + r.capacity()), 105),
-                narrow(rent, 125),
+                narrow(rent, 175),
                 roomColumn("Details", 300, r -> r.description() == null ? "" : r.description())));
         availableRoomTable.setItems(visibleRoomOptions);
         availableRoomTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
         availableRoomTable.setPlaceholder(new Label("No rooms match. Try different options."));
         availableRoomTable.getSelectionModel().selectedItemProperty().addListener((obs, old, r) -> {
             roomChoiceHint.setText(r == null ? "Select a room to continue."
-                    : "Room " + r.number() + ": " + r.roomType() + ", " + r.kind().toLowerCase() + ", " + Formats.money(r.monthlyRent()) + " per month.");
+                    : "Room " + r.number() + ": " + r.roomType() + ", " + r.kind().toLowerCase() + ", " + Formats.rent(r.monthlyRent(), r.capacity()) + " per month.");
             updateChooseButton();
         });
         updateChooseButton();
@@ -279,7 +330,7 @@ public class TenantController {
         if (busy) return;
         var room = availableRoomTable.getSelectionModel().getSelectedItem();
         if (room == null || email == null || email.isBlank()) return;
-        String what = "Room " + room.number() + " (" + room.roomType() + ", " + room.kind().toLowerCase() + ", " + Formats.money(room.monthlyRent()) + " per month)";
+        String what = "Room " + room.number() + " (" + room.roomType() + ", " + room.kind().toLowerCase() + ", " + Formats.rent(room.monthlyRent(), room.capacity()) + " per month)";
         if (!Ui.confirm(chooseRoomButton.getScene().getWindow(),
                 "Choose " + what + "? After this, only your manager can change your room.", "Choose room")) return;
         Ui.hide(roomMessageLabel);

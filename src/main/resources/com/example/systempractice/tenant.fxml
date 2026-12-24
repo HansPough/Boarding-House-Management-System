@@ -14,6 +14,7 @@
                 <Label fx:id="welcomeLabel" text="Welcome" styleClass="header-title" maxWidth="Infinity" />
             </VBox>
             <Button fx:id="refreshButton" text="Refresh" styleClass="header-button" onAction="#refresh" />
+            <Button text="Password" styleClass="header-button" onAction="#onChangePassword" />
             <Button fx:id="logoutButton" text="Log out" styleClass="header-button" onAction="#onLogout" />
         </HBox>
     </top>
@@ -27,16 +28,16 @@
                     <VBox styleClass="card" spacing="14">
                         <Label text="Your room" styleClass="card-title" />
                         <HBox fx:id="roomDetails" spacing="36" visible="false" managed="false">
-                            <VBox spacing="3">
+                            <VBox spacing="3" minWidth="-Infinity">
                                 <Label text="ROOM" styleClass="stat-caption" />
                                 <Label fx:id="roomNumberLabel" styleClass="stat-value" />
                             </VBox>
-                            <VBox spacing="3">
+                            <VBox spacing="3" minWidth="-Infinity">
                                 <Label text="TYPE" styleClass="stat-caption" />
                                 <Label fx:id="roomTypeLabel" styleClass="stat-value" />
                             </VBox>
-                            <VBox spacing="3">
-                                <Label text="MONTHLY RENT" styleClass="stat-caption" />
+                            <VBox spacing="3" minWidth="-Infinity">
+                                <Label fx:id="roomRentCaption" text="MONTHLY RENT" styleClass="stat-caption" />
                                 <Label fx:id="roomRentLabel" styleClass="stat-value" />
                             </VBox>
                             <VBox spacing="3" HBox.hgrow="ALWAYS" minWidth="0">
@@ -50,7 +51,7 @@
                     <!-- Choose a room (only while the tenant has none) -->
                     <VBox fx:id="roomChoiceCard" styleClass="card" spacing="10" visible="false" managed="false">
                         <Label text="Choose your room" styleClass="card-title" />
-                        <Label text="Pick a room that still has space. Private rooms hold one person; shared rooms hold several. Once you choose, only your manager can change it." styleClass="field-help" wrapText="true" />
+                        <Label text="Pick a room that still has space. Private rooms hold one person and the rent is for the room. Shared rooms hold several people and the rent is per person. Once you choose, only your manager can change it." styleClass="field-help" wrapText="true" />
                         <HBox spacing="12" alignment="BOTTOM_LEFT">
                             <VBox spacing="6" prefWidth="150">
                                 <Label text="Room type" styleClass="field-label" />
@@ -76,6 +77,14 @@
                             <Label fx:id="paymentCountLabel" styleClass="card-count" />
                         </HBox>
                         <Label text="Records of rent received. Payments are not processed in this app." styleClass="field-help" wrapText="true" />
+                        <HBox fx:id="rentSummaryBox" spacing="24" alignment="CENTER_LEFT" visible="false" managed="false">
+                            <padding><javafx.geometry.Insets top="8" bottom="8" /></padding>
+                            <VBox spacing="3" minWidth="-Infinity">
+                                <Label text="BALANCE DUE" styleClass="stat-caption" />
+                                <Label fx:id="balanceLabel" styleClass="stat-value" />
+                            </VBox>
+                            <Label fx:id="balanceHintLabel" wrapText="true" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
+                        </HBox>
                         <VBox fx:id="paymentRows" />
                         <Label fx:id="paymentEmptyLabel" text="No payments recorded yet." styleClass="empty-label" visible="false" managed="false" />
                     </VBox>
@@ -95,6 +104,8 @@
                             <Label text="Report a new issue" styleClass="field-label" />
                             <TextArea fx:id="requestDescription" promptText="Describe the issue, for example: the tap in the shared bathroom is leaking." wrapText="true" prefRowCount="4" />
                             <HBox alignment="CENTER_LEFT" spacing="12">
+                                <Label text="Priority" styleClass="field-label" />
+                                <ComboBox fx:id="priorityChoice" prefWidth="120" />
                                 <Label fx:id="requestCounterLabel" text="0 / 1000" styleClass="field-help" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
                                 <Button fx:id="submitButton" text="Submit request" styleClass="primary-button" onAction="#submitRequest" />
                             </HBox>

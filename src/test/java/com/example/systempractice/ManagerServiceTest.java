@@ -25,18 +25,19 @@ class ManagerServiceTest {
         try (Connection c = DriverManager.getConnection(URL)) {
             var s = c.createStatement();
             s.execute("DROP ALL OBJECTS");
-            s.execute("CREATE TABLE users (email VARCHAR(254) PRIMARY KEY, username VARCHAR(100) UNIQUE, password VARCHAR(255) NOT NULL DEFAULT 'x', role VARCHAR(20) NOT NULL DEFAULT 'tenant', permissions VARCHAR(255) NOT NULL DEFAULT '')");
+            s.execute("CREATE TABLE users (email VARCHAR(254) PRIMARY KEY, username VARCHAR(100) UNIQUE, password VARCHAR(255) NOT NULL DEFAULT 'x', role VARCHAR(20) NOT NULL DEFAULT 'tenant', permissions VARCHAR(255) NOT NULL DEFAULT '', active BOOLEAN NOT NULL DEFAULT TRUE, must_change_password BOOLEAN NOT NULL DEFAULT FALSE, failed_logins INT NOT NULL DEFAULT 0, locked_until TIMESTAMP NULL)");
             s.execute("CREATE TABLE rooms (id BIGINT AUTO_INCREMENT PRIMARY KEY, room_number VARCHAR(50) NOT NULL UNIQUE, description VARCHAR(500) NOT NULL DEFAULT '', monthly_rent DECIMAL(10,2) NOT NULL, room_type VARCHAR(20) NOT NULL DEFAULT 'Standard', capacity INT NOT NULL DEFAULT 1)");
-            s.execute("CREATE TABLE tenant_rooms (user_email VARCHAR(254) PRIMARY KEY REFERENCES users(email), room_id BIGINT NOT NULL REFERENCES rooms(id))");
+            s.execute("CREATE TABLE tenant_rooms (user_email VARCHAR(254) PRIMARY KEY REFERENCES users(email), room_id BIGINT NOT NULL REFERENCES rooms(id), moved_in_on DATE NOT NULL DEFAULT CURRENT_DATE)");
             s.execute("CREATE TABLE rent_payments (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), amount DECIMAL(10,2), paid_on DATE, note VARCHAR(500) DEFAULT '')");
-            s.execute("CREATE TABLE maintenance_requests (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), description VARCHAR(1000), status VARCHAR(30) DEFAULT 'Open', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE maintenance_requests (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), description VARCHAR(1000), status VARCHAR(30) DEFAULT 'Open', priority VARCHAR(10) NOT NULL DEFAULT 'Normal', staff_note VARCHAR(500) NOT NULL DEFAULT '', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE rent_charges (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) NOT NULL REFERENCES users(email), period DATE NOT NULL, amount DECIMAL(10,2) NOT NULL, room_number VARCHAR(50) NOT NULL DEFAULT '', UNIQUE (user_email, period))");
             s.execute("CREATE TABLE audit_log (id BIGINT AUTO_INCREMENT PRIMARY KEY, occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, actor_email VARCHAR(254) NOT NULL, action VARCHAR(60) NOT NULL, details VARCHAR(500) NOT NULL DEFAULT '')");
             s.execute("INSERT INTO users (email, username, role, permissions) VALUES "
                     + "('boss@example.com', 'boss', 'manager', ''), ('admin@example.com', 'admin', 'admin', ''), "
                     + "('clerk@example.com', 'clerk', 'staff', 'REQUESTS,HISTORY'), ('nobody@example.com', 'nobody', 'staff', ''), "
                     + "('one@example.com', 'one', 'tenant', ''), ('two@example.com', 'two', 'tenant', '')");
             s.execute("INSERT INTO rooms (room_number, description, monthly_rent, room_type, capacity) VALUES ('101', 'First floor', 2500.00, 'Standard', 1), ('20', 'Attic', 1800.00, 'Standard', 2), ('PH', 'Penthouse', 9000.00, 'Premium', 3)");
-            s.execute("INSERT INTO tenant_rooms VALUES ('one@example.com', 1)");
+            s.execute("INSERT INTO tenant_rooms (user_email, room_id) VALUES ('one@example.com', 1)");
         }
     }
 
@@ -332,5 +333,195 @@ class ManagerServiceTest {
         assertThrows(IllegalArgumentException.class, () -> admin.setAccountAccess("one@example.com", AccountService.Role.STAFF, Set.of())); // staff need a permission
         assertThrows(IllegalArgumentException.class, () -> admin.setAccountAccess("ghost@example.com", AccountService.Role.TENANT, Set.of()));
         assertEquals(3, admin.overview().history().stream().filter(h -> h.action().equals("Access changed")).count());
+    }
+
+    // ---------- rent: per room when private, per person when shared ----------
+
+    @Test void eachTenantInASharedRoomPaysTheRoomsRentSoExpectedRentCountsEveryone() throws Exception {
+        try (Connection c = DriverManager.getConnection(URL)) { c.createStatement().execute("INSERT INTO users (email, username) VALUES ('three@example.com', 'three')"); }
+        // one tenant in private room 101 (2,500 per room), two in shared room 20 (1,800 per person)
+        manager.assignRoom("two@example.com", roomId("20"));
+        manager.assignRoom("three@example.com", roomId("20"));
+        var overview = manager.overview();
+        assertEquals(0, new BigDecimal("6100.00").compareTo(overview.expectedMonthly())); // 2500 + 1800 + 1800
+        var rents = overview.tenants().stream().collect(java.util.stream.Collectors.toMap(t -> t.email(), t -> t.monthlyRent()));
+        assertEquals(0, new BigDecimal("2500").compareTo(rents.get("one@example.com")));
+        assertEquals(0, new BigDecimal("1800").compareTo(rents.get("two@example.com")));
+        assertEquals(0, new BigDecimal("1800").compareTo(rents.get("three@example.com")));
+    }
+
+    @Test void tenantsWithoutARoomOwePlainNothingAndStaffAreNotCounted() throws Exception {
+        manager.unassignRoom("one@example.com");
+        assertEquals(0, BigDecimal.ZERO.compareTo(manager.overview().expectedMonthly()));
+        assertNull(manager.overview().tenants().stream().filter(t -> t.email().equals("one@example.com")).findFirst().orElseThrow().monthlyRent());
+        // staff without the payments permission never see the money figures
+        assertEquals(0, BigDecimal.ZERO.compareTo(as("clerk@example.com").overview().expectedMonthly()));
+    }
+
+    // ---------- monthly rent charges and balances ----------
+
+    private void setMovedIn(String email, LocalDate date) throws SQLException {
+        try (Connection c = DriverManager.getConnection(URL)) {
+            c.createStatement().execute("UPDATE tenant_rooms SET moved_in_on = '" + date + "' WHERE user_email = '" + email + "'");
+        }
+    }
+
+    private ManagerService.TenantRow tenantRow(ManagerService.Overview o, String email) {
+        return o.tenants().stream().filter(t -> t.email().equals(email)).findFirst().orElseThrow();
+    }
+
+    @Test void everyMonthSinceMoveInIsChargedOnceAndNeverTwice() throws Exception {
+        setMovedIn("one@example.com", LocalDate.of(2026, 10, 15));
+        var today = LocalDate.of(2026, 12, 20);
+        var first = tenantRow(manager.overview(today), "one@example.com");
+        assertEquals(0, new BigDecimal("7500").compareTo(first.due())); // October, November and December at 2,500
+        assertEquals(0, new BigDecimal("7500").compareTo(first.overdue()));
+        var again = tenantRow(manager.overview(today), "one@example.com");
+        assertEquals(0, new BigDecimal("7500").compareTo(again.due())); // loading again does not charge again
+        assertEquals(LocalDate.of(2026, 10, 15), first.movedInOn());
+    }
+
+    @Test void changingTheRentLaterDoesNotRewriteWhatWasAlreadyCharged() throws Exception {
+        setMovedIn("one@example.com", LocalDate.of(2026, 10, 15));
+        manager.overview(LocalDate.of(2026, 12, 20));
+        manager.updateRoom(roomId("101"), "101", "First floor", new BigDecimal("3000"), "Standard", 1);
+        assertEquals(0, new BigDecimal("7500").compareTo(tenantRow(manager.overview(LocalDate.of(2026, 12, 21)), "one@example.com").due())); // same three months
+        assertEquals(0, new BigDecimal("10500").compareTo(tenantRow(manager.overview(LocalDate.of(2027, 1, 10)), "one@example.com").due())); // January is charged at the new rent
+    }
+
+    @Test void paymentsReduceTheBalanceButOnesBeforeMoveInAreIgnored() throws Exception {
+        setMovedIn("one@example.com", LocalDate.of(2026, 10, 15));
+        manager.recordPayment("one@example.com", new BigDecimal("999"), LocalDate.of(2026, 9, 1), "before they lived here");
+        manager.recordPayment("one@example.com", new BigDecimal("2500"), LocalDate.of(2026, 11, 2), "October");
+        var row = tenantRow(manager.overview(LocalDate.of(2026, 12, 20)), "one@example.com");
+        assertEquals(0, new BigDecimal("5000").compareTo(row.due()));
+        manager.recordPayment("one@example.com", new BigDecimal("5000"), LocalDate.of(2026, 12, 10), "catch up");
+        var paid = tenantRow(manager.overview(LocalDate.of(2026, 12, 20)), "one@example.com");
+        assertEquals(0, BigDecimal.ZERO.compareTo(paid.due()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(paid.overdue()));
+    }
+
+    @Test void sharedRoomTenantsAreEachChargedTheirOwnPerPersonRent() throws Exception {
+        try (Connection c = DriverManager.getConnection(URL)) { c.createStatement().execute("INSERT INTO users (email, username) VALUES ('three@example.com', 'three')"); }
+        long shared = roomId("20"); // 1,800 per person
+        manager.assignRoom("two@example.com", shared);
+        manager.assignRoom("three@example.com", shared);
+        var o = manager.overview(LocalDate.now());
+        assertEquals(0, new BigDecimal("1800").compareTo(tenantRow(o, "two@example.com").due()));
+        assertEquals(0, new BigDecimal("1800").compareTo(tenantRow(o, "three@example.com").due()));
+    }
+
+    @Test void movingRoomsMidMonthKeepsTheMonthAlreadyChargedAndUsesTheNewRentFromNextMonth() throws Exception {
+        manager.overview(LocalDate.of(2026, 12, 3)); // December already charged at room 101's 2,500
+        setMovedIn("one@example.com", LocalDate.of(2026, 12, 1));
+        manager.assignRoom("one@example.com", roomId("20")); // now 1,800 per person
+        assertEquals(0, new BigDecimal("2500").compareTo(tenantRow(manager.overview(LocalDate.of(2026, 12, 20)), "one@example.com").due()));
+        assertEquals(0, new BigDecimal("4300").compareTo(tenantRow(manager.overview(LocalDate.of(2027, 1, 10)), "one@example.com").due())); // + January at 1,800
+    }
+
+    @Test void staffWithoutThePaymentsPermissionNeverSeeBalances() throws Exception {
+        setMovedIn("one@example.com", LocalDate.of(2026, 10, 15));
+        try (Connection c = DriverManager.getConnection(URL)) { c.createStatement().execute("UPDATE users SET permissions = 'TENANTS' WHERE email = 'clerk@example.com'"); }
+        var row = tenantRow(as("clerk@example.com").overview(LocalDate.of(2026, 12, 20)), "one@example.com");
+        assertEquals(0, BigDecimal.ZERO.compareTo(row.due()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(row.overdue()));
+    }
+
+    @Test void moveInDateCorrectionRemovesEarlierChargesAndIsRecorded() throws Exception {
+        LocalDate now = LocalDate.now();
+        setMovedIn("one@example.com", now.minusMonths(3));
+        assertEquals(0, new BigDecimal("10000").compareTo(tenantRow(manager.overview(), "one@example.com").due())); // four months
+        manager.setMoveInDate("one@example.com", now.minusMonths(1));
+        assertEquals(0, new BigDecimal("5000").compareTo(tenantRow(manager.overview(), "one@example.com").due())); // two months now
+        assertEquals("Move-in date set", manager.overview().history().get(0).action());
+        assertThrows(IllegalArgumentException.class, () -> manager.setMoveInDate("one@example.com", null));
+        assertThrows(IllegalArgumentException.class, () -> manager.setMoveInDate("one@example.com", now.minusYears(11)));
+        assertThrows(IllegalArgumentException.class, () -> manager.setMoveInDate("one@example.com", now.plusYears(2)));
+        assertThrows(IllegalArgumentException.class, () -> manager.setMoveInDate("two@example.com", now)); // no room yet
+        assertThrows(ManagerService.AccessDeniedException.class, () -> as("nobody@example.com").setMoveInDate("one@example.com", now));
+    }
+
+    @Test void aTenantWhoLeavesKeepsWhatTheyStillOwe() throws Exception {
+        setMovedIn("one@example.com", LocalDate.of(2026, 10, 15));
+        manager.overview(LocalDate.of(2026, 12, 20));
+        manager.unassignRoom("one@example.com");
+        var row = tenantRow(manager.overview(LocalDate.of(2027, 2, 1)), "one@example.com");
+        assertEquals(0, new BigDecimal("7500").compareTo(row.due())); // no new charges after leaving, old ones remain
+        assertNull(row.roomNumber());
+    }
+
+    // ---------- maintenance priority and notes ----------
+
+    @Test void urgentRequestsComeFirstAndStaffNotesAreSavedWithTheStatus() throws Exception {
+        try (Connection c = DriverManager.getConnection(URL)) {
+            c.createStatement().execute("INSERT INTO maintenance_requests (user_email, description, status, priority, created_at) VALUES "
+                    + "('one@example.com', 'low one', 'Open', 'Low', '2026-03-03 10:00:00'), "
+                    + "('one@example.com', 'urgent but older', 'Open', 'Urgent', '2026-03-01 10:00:00'), "
+                    + "('two@example.com', 'normal newest', 'Open', 'Normal', '2026-03-05 10:00:00')");
+        }
+        var requests = manager.overview().requests();
+        assertEquals(List.of("urgent but older", "normal newest", "low one"), requests.stream().map(r -> r.description()).toList());
+        assertEquals("Urgent", requests.get(0).priority());
+
+        long id = requests.get(0).id();
+        manager.updateRequest(id, "In Progress", "Plumber coming on Tuesday");
+        var updated = manager.overview().requests().stream().filter(r -> r.id() == id).findFirst().orElseThrow();
+        assertEquals("In Progress", updated.status());
+        assertEquals("Plumber coming on Tuesday", updated.staffNote());
+        manager.setRequestStatus(id, "Resolved"); // changing only the status keeps the note
+        assertEquals("Plumber coming on Tuesday", manager.overview().requests().stream().filter(r -> r.id() == id).findFirst().orElseThrow().staffNote());
+        manager.updateRequest(id, "Resolved", ""); // an empty note clears it
+        assertEquals("", manager.overview().requests().stream().filter(r -> r.id() == id).findFirst().orElseThrow().staffNote());
+        assertThrows(IllegalArgumentException.class, () -> manager.updateRequest(id, "Resolved", "x".repeat(501)));
+        assertThrows(IllegalArgumentException.class, () -> manager.updateRequest(id, "Done", "note"));
+    }
+
+    // ---------- account safety ----------
+
+    @Test void adminCanResetAPasswordWhichMustThenBeChangedAndClearsALockout() throws Exception {
+        var accounts = new AccountService(CONN);
+        try (Connection c = DriverManager.getConnection(URL)) {
+            c.createStatement().execute("UPDATE users SET failed_logins = 3, locked_until = TIMESTAMPADD(HOUR, 5, CURRENT_TIMESTAMP) WHERE email = 'one@example.com'");
+        }
+        String temporary = admin.resetPassword(" ONE@example.com ");
+        assertEquals(12, temporary.length());
+        var result = accounts.attempt("one@example.com", temporary);
+        assertTrue(result.ok());
+        assertTrue(result.mustChangePassword());
+        assertNotEquals(temporary, admin.resetPassword("one@example.com")); // random every time
+        for (var h : admin.overview().history()) assertFalse(h.details().contains(temporary)); // never written to the history
+        assertEquals("Password reset", admin.overview().history().get(0).action());
+    }
+
+    @Test void passwordResetAndTurningOffAreAdminOnlyAndNeverForAdminsOrYourself() throws Exception {
+        assertThrows(ManagerService.AccessDeniedException.class, () -> manager.resetPassword("one@example.com"));
+        assertThrows(ManagerService.AccessDeniedException.class, () -> manager.setAccountActive("one@example.com", false));
+        assertThrows(IllegalArgumentException.class, () -> admin.resetPassword("admin@example.com"));
+        assertThrows(IllegalArgumentException.class, () -> admin.setAccountActive("admin@example.com", false));
+        try (Connection c = DriverManager.getConnection(URL)) { c.createStatement().execute("INSERT INTO users (email, username, role) VALUES ('boss2@example.com', 'boss2', 'admin')"); }
+        assertThrows(IllegalArgumentException.class, () -> admin.resetPassword("boss2@example.com"));
+        assertThrows(IllegalArgumentException.class, () -> admin.setAccountActive("ghost@example.com", false));
+        assertThrows(IllegalArgumentException.class, () -> admin.resetPassword(""));
+    }
+
+    @Test void turnedOffStaffLoseAccessImmediatelyAndCanBeTurnedBackOn() throws Exception {
+        ManagerService clerk = as("clerk@example.com");
+        assertNotNull(clerk.overview());
+        admin.setAccountActive("clerk@example.com", false);
+        var e = assertThrows(ManagerService.AccessDeniedException.class, clerk::overview);
+        assertTrue(e.getMessage().contains("turned off"));
+        assertThrows(ManagerService.AccessDeniedException.class, () -> clerk.setRequestStatus(1, "Closed"));
+        assertFalse(admin.overview().accounts().stream().filter(a -> a.email().equals("clerk@example.com")).findFirst().orElseThrow().active());
+        admin.setAccountActive("clerk@example.com", true);
+        assertNotNull(clerk.overview());
+        assertTrue(admin.overview().history().stream().anyMatch(h -> h.action().equals("Account turned off")));
+    }
+
+    @Test void newStaffAccountsStartWithATemporaryPasswordThatMustBeChanged() throws Exception {
+        admin.createStaffAccount("fresh@example.com", "fresh", "password123", AccountService.Role.STAFF, EnumSet.of(Permission.REQUESTS));
+        var login = new AccountService(CONN).attempt("fresh@example.com", "password123");
+        assertTrue(login.ok());
+        assertTrue(login.mustChangePassword());
+        assertTrue(admin.overview().accounts().stream().filter(a -> a.email().equals("fresh@example.com")).findFirst().orElseThrow().mustChangePassword());
     }
 }

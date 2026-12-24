@@ -33,4 +33,10 @@ class FormatsTest {
             assertFalse(e.getMessage().isBlank());
         }
     }
+
+    @Test void rentIsPerRoomWhenPrivateAndPerPersonWhenShared() {
+        assertEquals("\u20b12,500.00 per room", Formats.rent(new BigDecimal("2500"), 1, Locale.US));
+        assertEquals("\u20b1900.00 per person", Formats.rent(new BigDecimal("900"), 2, Locale.US));
+        assertEquals("\u20b1900.00 per person", Formats.rent(new BigDecimal("900"), 6, Locale.US));
+    }
 }

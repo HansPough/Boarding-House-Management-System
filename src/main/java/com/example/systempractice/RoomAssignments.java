@@ -4,13 +4,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDate;
 
 /** The one place that puts a tenant in a room, so tenants and staff obey the same capacity limit. */
 final class RoomAssignments {
     private RoomAssignments() { }
 
     /** Returns the room number. Must run inside a transaction; the room row is locked until it ends. */
-    static String assign(Connection conn, String tenantEmail, long roomId) throws SQLException {
+    static String assign(Connection conn, String tenantEmail, long roomId, LocalDate today) throws SQLException {
         String number;
         int capacity;
         // Locking the room stops two people from taking its last free space at the same time.
@@ -34,9 +35,11 @@ final class RoomAssignments {
             stmt.setString(1, tenantEmail);
             try (ResultSet rs = stmt.executeQuery()) { hasRoom = rs.next(); }
         }
-        String sql = hasRoom ? "UPDATE tenant_rooms SET room_id = ? WHERE user_email = ?" : "INSERT INTO tenant_rooms (room_id, user_email) VALUES (?, ?)";
+        // A move between rooms keeps the original move-in date; only a first placement sets it.
+        String sql = hasRoom ? "UPDATE tenant_rooms SET room_id = ? WHERE user_email = ?" : "INSERT INTO tenant_rooms (room_id, user_email, moved_in_on) VALUES (?, ?, ?)";
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setLong(1, roomId); stmt.setString(2, tenantEmail);
+            if (!hasRoom) stmt.setDate(3, java.sql.Date.valueOf(today));
             stmt.executeUpdate();
         }
         return number;

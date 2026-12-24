@@ -7,7 +7,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.List;
 import java.util.Set;
 
@@ -20,6 +22,7 @@ import java.util.Set;
 public class ManagerService {
     public static final List<String> STATUSES = List.of("Open", "In Progress", "Resolved", "Closed");
     public static final List<String> ROOM_TYPES = List.of("Standard", "Premium");
+    public static final List<String> PRIORITIES = List.of("Low", "Normal", "Urgent");
     public static final int MAX_CAPACITY = 20;
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("99999999.99");
     private static final int MAX_ROWS_SHOWN = 500;
@@ -30,19 +33,20 @@ public class ManagerService {
         public AccessDeniedException() { this("You do not have permission to do that."); }
     }
 
-    public record TenantRow(String email, String username, String roomNumber) { }
+    /** due and overdue are zero unless the account may see payments. */
+    public record TenantRow(String email, String username, String roomNumber, BigDecimal monthlyRent, LocalDate movedInOn, BigDecimal due, BigDecimal overdue) { }
     public record RoomRow(long id, String number, String description, BigDecimal monthlyRent, String roomType, int capacity, int occupants) {
         public String kind() { return capacity > 1 ? "Shared" : "Private"; }
         public int freeSpaces() { return Math.max(0, capacity - occupants); }
     }
     public record PaymentRow(long id, String email, BigDecimal amount, LocalDate paidOn, String note) { }
-    public record RequestRow(long id, String email, String roomNumber, String description, String status, LocalDateTime createdAt) { }
+    public record RequestRow(long id, String email, String roomNumber, String description, String status, String priority, String staffNote, LocalDateTime createdAt) { }
     public record HistoryRow(long id, LocalDateTime when, String actor, String action, String details) { }
-    public record AccountRow(String email, String username, AccountService.Role role, String permissions, String roomNumber) { }
+    public record AccountRow(String email, String username, AccountService.Role role, String permissions, String roomNumber, boolean active, boolean mustChangePassword) { }
     /** Sections the account may not see come back empty. */
     public record Overview(Access access, List<TenantRow> tenants, List<RoomRow> rooms, List<PaymentRow> payments,
                            List<RequestRow> requests, List<HistoryRow> history, List<AccountRow> accounts,
-                           BigDecimal collectedThisMonth) { }
+                           BigDecimal collectedThisMonth, BigDecimal expectedMonthly) { }
 
     @FunctionalInterface private interface Work<T> { T run(Connection conn, Access access) throws SQLException; }
 
@@ -61,23 +65,32 @@ public class ManagerService {
     public Overview overview() throws SQLException { return overview(LocalDate.now()); }
 
     public Overview overview(LocalDate today) throws SQLException {
-        return withAccess(null, (conn, a) -> new Overview(a,
-                a.has(Permission.TENANTS) || a.has(Permission.PAYMENTS) ? tenants(conn) : List.of(),
+        return withAccess(null, (conn, a) -> {
+            if (a.has(Permission.PAYMENTS) || a.has(Permission.TENANTS)) RentCharges.generate(conn, today, null);
+            Map<String, RentCharges.Balance> balances = a.has(Permission.PAYMENTS) ? RentCharges.balances(conn, today, null) : Map.of();
+            return new Overview(a,
+                a.has(Permission.TENANTS) || a.has(Permission.PAYMENTS) ? tenants(conn, balances) : List.of(),
                 a.has(Permission.ROOMS) || a.has(Permission.TENANTS) ? rooms(conn) : List.of(),
                 a.has(Permission.PAYMENTS) ? payments(conn) : List.of(),
                 a.has(Permission.REQUESTS) ? requests(conn) : List.of(),
                 a.has(Permission.HISTORY) ? history(conn) : List.of(),
                 a.isAdmin() ? accounts(conn) : List.of(),
-                a.has(Permission.PAYMENTS) ? monthTotal(conn, today) : BigDecimal.ZERO));
+                a.has(Permission.PAYMENTS) ? monthTotal(conn, today) : BigDecimal.ZERO,
+                a.has(Permission.PAYMENTS) ? expectedMonthly(conn) : BigDecimal.ZERO);
+        });
     }
 
-    private List<TenantRow> tenants(Connection conn) throws SQLException {
-        String sql = "SELECT u.email, u.username, r.room_number FROM users u "
+    private List<TenantRow> tenants(Connection conn, Map<String, RentCharges.Balance> balances) throws SQLException {
+        String sql = "SELECT u.email, u.username, r.room_number, r.monthly_rent, t.moved_in_on FROM users u "
                 + "LEFT JOIN tenant_rooms t ON t.user_email = u.email LEFT JOIN rooms r ON r.id = t.room_id "
                 + "WHERE u.role = 'tenant' ORDER BY u.email";
         List<TenantRow> result = new ArrayList<>();
         try (PreparedStatement stmt = conn.prepareStatement(sql); ResultSet rs = stmt.executeQuery()) {
-            while (rs.next()) result.add(new TenantRow(rs.getString(1), rs.getString(2), rs.getString(3)));
+            while (rs.next()) {
+                RentCharges.Balance b = balances.getOrDefault(rs.getString(1), RentCharges.Balance.NONE);
+                java.sql.Date moved = rs.getDate(5);
+                result.add(new TenantRow(rs.getString(1), rs.getString(2), rs.getString(3), rs.getBigDecimal(4), moved == null ? null : moved.toLocalDate(), b.due(), b.overdue()));
+            }
         }
         return result;
     }
@@ -104,12 +117,13 @@ public class ManagerService {
 
     /** Open requests first, then in progress, then finished ones; newest first within each group. */
     private List<RequestRow> requests(Connection conn) throws SQLException {
-        String sql = "SELECT m.id, m.user_email, r.room_number, m.description, m.status, m.created_at FROM maintenance_requests m "
+        String sql = "SELECT m.id, m.user_email, r.room_number, m.description, m.status, m.priority, m.staff_note, m.created_at FROM maintenance_requests m "
                 + "LEFT JOIN tenant_rooms t ON t.user_email = m.user_email LEFT JOIN rooms r ON r.id = t.room_id "
-                + "ORDER BY CASE m.status WHEN 'Open' THEN 0 WHEN 'In Progress' THEN 1 ELSE 2 END, m.created_at DESC, m.id DESC";
+                + "ORDER BY CASE m.status WHEN 'Open' THEN 0 WHEN 'In Progress' THEN 1 ELSE 2 END, "
+                + "CASE m.priority WHEN 'Urgent' THEN 0 WHEN 'Normal' THEN 1 ELSE 2 END, m.created_at DESC, m.id DESC";
         List<RequestRow> result = new ArrayList<>();
         try (PreparedStatement stmt = conn.prepareStatement(sql); ResultSet rs = stmt.executeQuery()) {
-            while (rs.next()) result.add(new RequestRow(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getTimestamp(6).toLocalDateTime()));
+            while (rs.next()) result.add(new RequestRow(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getTimestamp(8).toLocalDateTime()));
         }
         return result;
     }
@@ -125,12 +139,12 @@ public class ManagerService {
 
     /** Everyone with an account: tenants with their room, staff with their permissions. */
     private List<AccountRow> accounts(Connection conn) throws SQLException {
-        String sql = "SELECT u.email, u.username, u.role, u.permissions, r.room_number FROM users u "
+        String sql = "SELECT u.email, u.username, u.role, u.permissions, r.room_number, u.active, u.must_change_password FROM users u "
                 + "LEFT JOIN tenant_rooms t ON t.user_email = u.email LEFT JOIN rooms r ON r.id = t.room_id "
                 + "ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'manager' THEN 1 WHEN 'staff' THEN 2 ELSE 3 END, u.email";
         List<AccountRow> result = new ArrayList<>();
         try (PreparedStatement stmt = conn.prepareStatement(sql); ResultSet rs = stmt.executeQuery()) {
-            while (rs.next()) result.add(new AccountRow(rs.getString(1), rs.getString(2), AccountService.Role.fromDatabase(rs.getString(3)), rs.getString(4), rs.getString(5)));
+            while (rs.next()) result.add(new AccountRow(rs.getString(1), rs.getString(2), AccountService.Role.fromDatabase(rs.getString(3)), rs.getString(4), rs.getString(5), rs.getBoolean(6), rs.getBoolean(7)));
         }
         return result;
     }
@@ -142,6 +156,15 @@ public class ManagerService {
             stmt.setDate(2, java.sql.Date.valueOf(first.plusMonths(1)));
             try (ResultSet rs = stmt.executeQuery()) { rs.next(); return rs.getBigDecimal(1); }
         }
+    }
+
+    /**
+     * What tenants currently placed in rooms should pay each month. Rent is per room for a private room
+     * and per person for a shared one, so either way it is the room's rent once for every tenant in it.
+     */
+    private BigDecimal expectedMonthly(Connection conn) throws SQLException {
+        String sql = "SELECT COALESCE(SUM(r.monthly_rent), 0) FROM tenant_rooms t JOIN rooms r ON r.id = t.room_id JOIN users u ON u.email = t.user_email WHERE u.role = 'tenant'";
+        try (PreparedStatement stmt = conn.prepareStatement(sql); ResultSet rs = stmt.executeQuery()) { rs.next(); return rs.getBigDecimal(1); }
     }
 
     // ---------- rooms (ROOMS) ----------
@@ -158,7 +181,7 @@ public class ManagerService {
                 stmt.setString(1, n); stmt.setString(2, d); stmt.setBigDecimal(3, rent); stmt.setString(4, type); stmt.setInt(5, capacity);
                 stmt.executeUpdate();
             } catch (SQLException e) { throw duplicateAware(e, n); }
-            AuditLog.record(conn, actor, "Room added", "Room " + n + ": " + type + ", " + describeCapacity(capacity) + ", " + Formats.money(rent) + " per month.");
+            AuditLog.record(conn, actor, "Room added", "Room " + n + ": " + type + ", " + describeCapacity(capacity) + ", " + Formats.rent(rent, capacity) + " per month.");
             return null;
         });
     }
@@ -182,7 +205,7 @@ public class ManagerService {
                 stmt.executeUpdate();
             } catch (SQLException e) { throw duplicateAware(e, n); }
             AuditLog.record(conn, actor, "Room updated", "Room " + oldNumber + (oldNumber.equals(n) ? "" : " (now " + n + ")") + ": " + type + ", "
-                    + describeCapacity(capacity) + ", " + Formats.money(rent) + " per month.");
+                    + describeCapacity(capacity) + ", " + Formats.rent(rent, capacity) + " per month.");
             return null;
         });
     }
@@ -208,7 +231,7 @@ public class ManagerService {
         String tenant = AccountService.normalizeEmail(tenantEmail);
         withAccess(Permission.TENANTS, (conn, a) -> {
             requireTenant(conn, tenant);
-            String number = RoomAssignments.assign(conn, tenant, roomId);
+            String number = RoomAssignments.assign(conn, tenant, roomId, LocalDate.now());
             AuditLog.record(conn, actor, "Room assigned", tenant + " placed in room " + number + ".");
             return null;
         });
@@ -274,22 +297,7 @@ public class ManagerService {
 
     public void setRequestStatus(long id, String status) throws SQLException {
         if (status == null || !STATUSES.contains(status)) throw new IllegalArgumentException("Choose a valid status.");
-        withAccess(Permission.REQUESTS, (conn, a) -> {
-            String tenant, old;
-            try (PreparedStatement stmt = conn.prepareStatement("SELECT user_email, status FROM maintenance_requests WHERE id = ?")) {
-                stmt.setLong(1, id);
-                try (ResultSet rs = stmt.executeQuery()) {
-                    if (!rs.next()) throw new IllegalArgumentException("That request no longer exists.");
-                    tenant = rs.getString(1); old = rs.getString(2);
-                }
-            }
-            try (PreparedStatement stmt = conn.prepareStatement("UPDATE maintenance_requests SET status = ? WHERE id = ?")) {
-                stmt.setString(1, status); stmt.setLong(2, id);
-                stmt.executeUpdate();
-            }
-            AuditLog.record(conn, actor, "Request status changed", "Request #" + id + " from " + tenant + ": " + old + " to " + status + ".");
-            return null;
-        });
+        changeRequest(id, status, null);
     }
 
     // ---------- accounts (admin only) ----------
@@ -309,7 +317,7 @@ public class ManagerService {
         withAdmin((conn, a) -> {
             if (exists(conn, "SELECT 1 FROM users WHERE email = ?", e)) throw new IllegalArgumentException("That email is already registered.");
             if (exists(conn, "SELECT 1 FROM users WHERE username = ?", u)) throw new IllegalArgumentException("That username is already taken.");
-            try (PreparedStatement stmt = conn.prepareStatement("INSERT INTO users (email, username, password, role, permissions) VALUES (?, ?, ?, ?, ?)")) {
+            try (PreparedStatement stmt = conn.prepareStatement("INSERT INTO users (email, username, password, role, permissions, must_change_password) VALUES (?, ?, ?, ?, ?, TRUE)")) {
                 stmt.setString(1, e); stmt.setString(2, u); stmt.setString(3, hash); stmt.setString(4, role.toDatabase()); stmt.setString(5, stored);
                 stmt.executeUpdate();
             }
@@ -345,6 +353,124 @@ public class ManagerService {
         });
     }
 
+    /** Changes the status and, when note is not null, the note the tenant can read. */
+    public void updateRequest(long id, String status, String note) throws SQLException {
+        if (status == null || !STATUSES.contains(status)) throw new IllegalArgumentException("Choose a valid status.");
+        String n = note == null ? null : optionalText(note, 500, "The note can be up to 500 characters.");
+        changeRequest(id, status, n);
+    }
+
+    private void changeRequest(long id, String status, String note) throws SQLException {
+        withAccess(Permission.REQUESTS, (conn, a) -> {
+            String tenant, old;
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT user_email, status FROM maintenance_requests WHERE id = ?")) {
+                stmt.setLong(1, id);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (!rs.next()) throw new IllegalArgumentException("That request no longer exists.");
+                    tenant = rs.getString(1); old = rs.getString(2);
+                }
+            }
+            String sql = note == null ? "UPDATE maintenance_requests SET status = ? WHERE id = ?" : "UPDATE maintenance_requests SET status = ?, staff_note = ? WHERE id = ?";
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                stmt.setString(1, status);
+                if (note == null) { stmt.setLong(2, id); } else { stmt.setString(2, note); stmt.setLong(3, id); }
+                stmt.executeUpdate();
+            }
+            AuditLog.record(conn, actor, "Request status changed", "Request #" + id + " from " + tenant + ": " + old + " to " + status
+                    + (note == null || note.isEmpty() ? "." : ", with a note for the tenant."));
+            return null;
+        });
+    }
+
+    // ---------- move-in date (TENANTS) ----------
+
+    /** Corrects when a tenant moved in. Rent is charged from that month; earlier charges are removed. */
+    public void setMoveInDate(String tenantEmail, LocalDate date) throws SQLException {
+        String tenant = AccountService.normalizeEmail(tenantEmail);
+        if (date == null) throw new IllegalArgumentException("Choose the move-in date.");
+        LocalDate today = LocalDate.now();
+        if (date.isBefore(today.minusYears(10)) || date.isAfter(today.plusYears(1))) {
+            throw new IllegalArgumentException("Choose a move-in date within the last 10 years or the next year.");
+        }
+        withAccess(Permission.TENANTS, (conn, a) -> {
+            requireTenant(conn, tenant);
+            if (!exists(conn, "SELECT 1 FROM tenant_rooms WHERE user_email = ?", tenant)) {
+                throw new IllegalArgumentException("Assign a room to this tenant first.");
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("UPDATE tenant_rooms SET moved_in_on = ? WHERE user_email = ?")) {
+                stmt.setDate(1, java.sql.Date.valueOf(date)); stmt.setString(2, tenant);
+                stmt.executeUpdate();
+            }
+            try (PreparedStatement stmt = conn.prepareStatement("DELETE FROM rent_charges WHERE user_email = ? AND period < ?")) {
+                stmt.setString(1, tenant); stmt.setDate(2, java.sql.Date.valueOf(date.withDayOfMonth(1)));
+                stmt.executeUpdate();
+            }
+            AuditLog.record(conn, actor, "Move-in date set", tenant + " moved in on " + date + ".");
+            return null;
+        });
+    }
+
+    // ---------- account safety (admin only) ----------
+
+    private static final String TEMP_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    static String temporaryPassword() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 12; i++) sb.append(TEMP_ALPHABET.charAt(RANDOM.nextInt(TEMP_ALPHABET.length())));
+        return sb.toString();
+    }
+
+    /**
+     * Sets a new random temporary password, clears any lockout and makes the person choose their own at
+     * next login. Returns the temporary password; it is shown once and never stored in readable form.
+     */
+    public String resetPassword(String email) throws SQLException {
+        String target = AccountService.normalizeEmail(email);
+        if (target.isEmpty()) throw new IllegalArgumentException("Choose an account.");
+        String temporary = temporaryPassword();
+        String hash = PasswordHasher.hashPassword(temporary);
+        withAdmin((conn, a) -> {
+            requireChangeable(conn, target);
+            try (PreparedStatement stmt = conn.prepareStatement("UPDATE users SET password = ?, must_change_password = TRUE, failed_logins = 0, locked_until = NULL WHERE email = ?")) {
+                stmt.setString(1, hash); stmt.setString(2, target);
+                stmt.executeUpdate();
+            }
+            AuditLog.record(conn, actor, "Password reset", "Temporary password set for " + target + ".");
+            return null;
+        });
+        return temporary;
+    }
+
+    /** Turns an account off (it can no longer sign in or act) or back on. Nothing is deleted. */
+    public void setAccountActive(String email, boolean active) throws SQLException {
+        String target = AccountService.normalizeEmail(email);
+        if (target.isEmpty()) throw new IllegalArgumentException("Choose an account.");
+        withAdmin((conn, a) -> {
+            requireChangeable(conn, target);
+            try (PreparedStatement stmt = conn.prepareStatement("UPDATE users SET active = ? WHERE email = ?")) {
+                stmt.setBoolean(1, active); stmt.setString(2, target);
+                stmt.executeUpdate();
+            }
+            AuditLog.record(conn, actor, active ? "Account turned on" : "Account turned off", target + ".");
+            return null;
+        });
+    }
+
+    /** Admin accounts and your own account cannot be changed from the app. */
+    private void requireChangeable(Connection conn, String target) throws SQLException {
+        if (target.equals(actor)) throw new IllegalArgumentException("You cannot do that to your own account.");
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT role FROM users WHERE email = ?")) {
+            stmt.setString(1, target);
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (!rs.next()) throw new IllegalArgumentException("That account no longer exists.");
+                if (AccountService.Role.fromDatabase(rs.getString(1)) == AccountService.Role.ADMIN) {
+                    throw new IllegalArgumentException("Administrator accounts cannot be changed here.");
+                }
+            }
+        }
+    }
+
     // ---------- helpers ----------
 
     private <T> T withAdmin(Work<T> work) throws SQLException {
@@ -375,10 +501,11 @@ public class ManagerService {
     }
 
     private Access loadAccess(Connection conn) throws SQLException {
-        try (PreparedStatement stmt = conn.prepareStatement("SELECT role, permissions FROM users WHERE email = ?")) {
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT role, permissions, active FROM users WHERE email = ?")) {
             stmt.setString(1, actor);
             try (ResultSet rs = stmt.executeQuery()) {
                 if (!rs.next()) return Access.of(AccountService.Role.TENANT, "");
+                if (!rs.getBoolean(3)) throw new AccessDeniedException("This account has been turned off. Ask an administrator.");
                 return Access.of(AccountService.Role.fromDatabase(rs.getString(1)), rs.getString(2));
             }
         }

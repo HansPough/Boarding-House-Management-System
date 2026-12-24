@@ -42,9 +42,18 @@ public class ManagerController {
     private ManagerService service;
     private String email;
     private Access appliedAccess;
+    private String lastPrefill = "";
     private final BooleanProperty busy = new SimpleBooleanProperty(false);
     private final ObservableList<ManagerService.RequestRow> requests = FXCollections.observableArrayList();
     private final FilteredList<ManagerService.RequestRow> visibleRequests = new FilteredList<>(requests);
+    private final ObservableList<ManagerService.TenantRow> tenants = FXCollections.observableArrayList();
+    private final FilteredList<ManagerService.TenantRow> visibleTenants = new FilteredList<>(tenants);
+    private final ObservableList<ManagerService.PaymentRow> payments = FXCollections.observableArrayList();
+    private final FilteredList<ManagerService.PaymentRow> visiblePayments = new FilteredList<>(payments);
+    private final ObservableList<ManagerService.HistoryRow> history = FXCollections.observableArrayList();
+    private final FilteredList<ManagerService.HistoryRow> visibleHistory = new FilteredList<>(history);
+    private TableColumn<ManagerService.TenantRow, String> dueColumn;
+    private TableColumn<ManagerService.TenantRow, String> overdueColumn;
     private final ObservableList<ManagerService.AccountRow> accounts = FXCollections.observableArrayList();
     private final FilteredList<ManagerService.AccountRow> visibleAccounts = new FilteredList<>(accounts);
 
@@ -60,6 +69,10 @@ public class ManagerController {
     @FXML private Label roomCountLabel;
     @FXML private Label openRequestCountLabel;
     @FXML private Label collectedLabel;
+    @FXML private Label collectedHintLabel;
+    @FXML private VBox statOverdue;
+    @FXML private Label overdueLabel;
+    @FXML private Label overdueHintLabel;
     @FXML private Label messageLabel;
     @FXML private TabPane tabs;
     @FXML private Tab requestsTab;
@@ -73,12 +86,17 @@ public class ManagerController {
     @FXML private TableView<ManagerService.RequestRow> requestTable;
     @FXML private Label requestDetailLabel;
     @FXML private ComboBox<String> statusChoice;
+    @FXML private TextField requestNoteField;
     @FXML private Button applyStatusButton;
     // tenants
     @FXML private TableView<ManagerService.TenantRow> tenantTable;
     @FXML private ComboBox<ManagerService.RoomRow> roomChoice;
     @FXML private Button assignButton;
     @FXML private Button unassignButton;
+    @FXML private TextField tenantSearch;
+    @FXML private Button exportTenantsButton;
+    @FXML private DatePicker moveInPicker;
+    @FXML private Button saveMoveInButton;
     // rooms
     @FXML private TableView<ManagerService.RoomRow> roomTable;
     @FXML private TextField roomNumberField;
@@ -96,9 +114,13 @@ public class ManagerController {
     @FXML private DatePicker paymentDatePicker;
     @FXML private TextField paymentNoteField;
     @FXML private Button recordPaymentButton;
+    @FXML private Label paymentHintLabel;
+    @FXML private TextField paymentSearch;
+    @FXML private Button exportPaymentsButton;
     @FXML private TableView<ManagerService.PaymentRow> paymentTable;
     @FXML private Button deletePaymentButton;
     // history
+    @FXML private TextField historySearch;
     @FXML private TableView<ManagerService.HistoryRow> historyTable;
     // accounts
     @FXML private ComboBox<String> accountFilter;
@@ -114,6 +136,8 @@ public class ManagerController {
     @FXML private CheckBox permHistory;
     @FXML private Button createAccountButton;
     @FXML private Button saveAccessButton;
+    @FXML private Button resetPasswordButton;
+    @FXML private Button toggleActiveButton;
     @FXML private Button clearAccountButton;
 
     @FXML private void initialize() {
@@ -130,9 +154,16 @@ public class ManagerController {
                 visibleRequests.setPredicate(r -> value == null || value.equals("All") || value.equals(r.status())));
         statusChoice.getItems().setAll(ManagerService.STATUSES);
         roomChoice.setConverter(Ui.labels(r -> "Room " + r.number() + "  \u00b7  " + r.roomType() + "  \u00b7  " + r.kind()
-                + "  \u00b7  " + r.occupants() + "/" + r.capacity() + "  \u00b7  " + Formats.money(r.monthlyRent())));
+                + "  \u00b7  " + r.occupants() + "/" + r.capacity() + "  \u00b7  " + Formats.rentShort(r.monthlyRent(), r.capacity())));
         tenantChoice.setConverter(Ui.labels(ManagerService.TenantRow::email));
         paymentDatePicker.setValue(LocalDate.now());
+        // choosing a tenant fills in that tenant's own rent (the room's rent: per room if private, per person if shared)
+        tenantChoice.valueProperty().addListener((obs, old, tenant) -> {
+            String current = paymentAmountField.getText() == null ? "" : paymentAmountField.getText();
+            if (!current.isBlank() && !current.equals(lastPrefill)) return; // never overwrite what the person typed
+            lastPrefill = tenant == null || tenant.monthlyRent() == null ? "" : tenant.monthlyRent().toPlainString();
+            paymentAmountField.setText(lastPrefill);
+        });
         roomTypeChoice.getItems().setAll(ManagerService.ROOM_TYPES);
         roomTypeChoice.setValue("Standard");
         roomCapacityField.setText("1");
@@ -149,6 +180,10 @@ public class ManagerController {
         accountRoleChoice.setValue("Staff");
         for (CheckBox box : permissionBoxes()) box.disableProperty().bind(accountRoleChoice.valueProperty().isNotEqualTo("Staff"));
 
+        bindSearch(tenantSearch, visibleTenants, t -> t.email() + " " + t.username() + " " + nz(t.roomNumber()));
+        bindSearch(paymentSearch, visiblePayments, p -> p.email() + " " + nz(p.note()) + " " + p.paidOn() + " " + Formats.money(p.amount()));
+        bindSearch(historySearch, visibleHistory, h -> h.actor() + " " + h.action() + " " + h.details());
+        Ui.limit(requestNoteField, 500);
         Ui.limit(roomNumberField, 50);
         Ui.limit(roomCapacityField, 2);
         Ui.limit(roomRentField, 14);
@@ -161,9 +196,16 @@ public class ManagerController {
 
         // selecting a request shows it in full and preselects its status
         requestTable.getSelectionModel().selectedItemProperty().addListener((obs, old, r) -> {
+            requestNoteField.setText(r == null || r.staffNote() == null ? "" : r.staffNote());
             requestDetailLabel.setText(r == null ? "Select a request to read it in full."
                     : r.email() + (r.roomNumber() == null ? "" : "  \u00b7  Room " + r.roomNumber()) + ":  " + r.description());
             if (r != null) statusChoice.setValue(r.status());
+        });
+        tenantTable.getSelectionModel().selectedItemProperty().addListener((obs, old, t) -> moveInPicker.setValue(t == null ? null : t.movedInOn()));
+        tenantChoice.valueProperty().addListener((obs, old, t) -> {
+            if (t == null || !(appliedAccess != null && appliedAccess.has(Permission.PAYMENTS))) { paymentHintLabel.setText(""); return; }
+            paymentHintLabel.setText(t.overdue().signum() > 0 ? t.email() + " owes " + Formats.money(t.due()) + ", of which " + Formats.money(t.overdue()) + " is overdue."
+                    : t.due().signum() > 0 ? t.email() + " owes " + Formats.money(t.due()) + " (not overdue yet)." : t.email() + " has nothing due.");
         });
         // selecting a room fills the edit form
         roomTable.getSelectionModel().selectedItemProperty().addListener((obs, old, r) -> {
@@ -206,9 +248,15 @@ public class ManagerController {
         deletePaymentButton.disableProperty().bind(paymentSel.isNull().or(busy));
         createAccountButton.disableProperty().bind(busy);
         // admins are never changed here, and nobody can change their own access
-        saveAccessButton.disableProperty().bind(Bindings.createBooleanBinding(
+        var accountLocked = Bindings.createBooleanBinding(
                 () -> accountSel.get() == null || accountSel.get().role() == AccountService.Role.ADMIN
-                        || accountSel.get().email().equals(email), accountSel).or(busy));
+                        || accountSel.get().email().equals(email), accountSel);
+        saveAccessButton.disableProperty().bind(accountLocked.or(busy));
+        resetPasswordButton.disableProperty().bind(accountLocked.or(busy));
+        toggleActiveButton.disableProperty().bind(accountLocked.or(busy));
+        accountSel.addListener((obs, old, a) -> toggleActiveButton.setText(a != null && !a.active() ? "Turn on" : "Turn off"));
+        saveMoveInButton.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> tenantSel.get() == null || tenantSel.get().roomNumber() == null, tenantSel).or(moveInPicker.valueProperty().isNull()).or(busy));
     }
 
     private List<CheckBox> permissionBoxes() { return List.of(permRooms, permTenants, permPayments, permRequests, permHistory); }
@@ -244,13 +292,14 @@ public class ManagerController {
             try { return service.overview(); } catch (SQLException e) { return null; }
         }, overview -> {
             busy.set(false);
-            if (onSuccess != null) onSuccess.run();
             if (overview == null) {
                 Ui.message(messageLabel, success + " The lists could not be refreshed. Press Refresh.", Ui.Kind.INFO);
             } else {
                 render(overview);
                 Ui.message(messageLabel, success, Ui.Kind.SUCCESS);
             }
+            // After the lists refresh, so clearing a form is not undone by the refresh (for example the prefilled amount).
+            if (onSuccess != null) onSuccess.run();
         }, error -> {
             busy.set(false);
             Ui.message(messageLabel, DbErrors.describe(error, "save the change"), Ui.Kind.ERROR);
@@ -263,16 +312,21 @@ public class ManagerController {
         Long roomKey = roomChoice.getValue() == null ? null : roomChoice.getValue().id();
 
         replace(requestTable, requests, data.requests(), ManagerService.RequestRow::id);
-        replace(tenantTable, tenantTable.getItems(), data.tenants(), ManagerService.TenantRow::email);
+        replace(tenantTable, tenants, data.tenants(), ManagerService.TenantRow::email);
         replace(roomTable, roomTable.getItems(), data.rooms(), ManagerService.RoomRow::id);
-        replace(paymentTable, paymentTable.getItems(), data.payments(), ManagerService.PaymentRow::id);
-        replace(historyTable, historyTable.getItems(), data.history(), ManagerService.HistoryRow::id);
+        replace(paymentTable, payments, data.payments(), ManagerService.PaymentRow::id);
+        replace(historyTable, history, data.history(), ManagerService.HistoryRow::id);
         replace(accountTable, accounts, data.accounts(), ManagerService.AccountRow::email);
         List<ManagerService.RoomRow> withSpace = data.rooms().stream().filter(r -> r.freeSpaces() > 0).toList();
         roomChoice.getItems().setAll(withSpace);
         tenantChoice.getItems().setAll(data.tenants());
         roomChoice.setValue(withSpace.stream().filter(r -> Long.valueOf(r.id()).equals(roomKey)).findFirst().orElse(null));
-        tenantChoice.setValue(data.tenants().stream().filter(t -> t.email().equals(tenantKey)).findFirst().orElse(null));
+        var sameTenant = data.tenants().stream().filter(t -> t.email().equals(tenantKey)).findFirst().orElse(null);
+        if (sameTenant != null && tenantChoice.getValue() != null && sameTenant.email().equals(tenantChoice.getValue().email())) {
+            tenantChoice.getSelectionModel().select(sameTenant); // same person: keep the amount already typed
+        } else {
+            tenantChoice.setValue(sameTenant);
+        }
 
         int taken = data.rooms().stream().mapToInt(ManagerService.RoomRow::occupants).sum();
         int spaces = data.rooms().stream().mapToInt(ManagerService.RoomRow::capacity).sum();
@@ -280,6 +334,13 @@ public class ManagerController {
         roomCountLabel.setText(taken + " / " + spaces);
         openRequestCountLabel.setText(String.valueOf(data.requests().stream().filter(r -> "Open".equals(r.status())).count()));
         collectedLabel.setText(Formats.money(data.collectedThisMonth()));
+        collectedHintLabel.setText("of " + Formats.money(data.expectedMonthly()) + " expected");
+        BigDecimal overdue = data.tenants().stream().map(ManagerService.TenantRow::overdue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        long late = data.tenants().stream().filter(t -> t.overdue().signum() > 0).count();
+        overdueLabel.setText(Formats.money(overdue));
+        overdueHintLabel.setText(late == 0 ? "nobody is late" : late + (late == 1 ? " tenant is late" : " tenants are late"));
+        overdueLabel.getStyleClass().remove("cell-overdue");
+        if (overdue.signum() > 0) overdueLabel.getStyleClass().add("cell-overdue");
         captionLabel.setText(dashboardName(data.access()) + "  \u00b7  updated "
                 + DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(LocalTime.now()));
     }
@@ -308,6 +369,11 @@ public class ManagerController {
         show(statRooms, access.has(Permission.ROOMS) || access.has(Permission.TENANTS));
         show(statRequests, access.has(Permission.REQUESTS));
         show(statCollected, access.has(Permission.PAYMENTS));
+        show(statOverdue, access.has(Permission.PAYMENTS));
+        dueColumn.setVisible(access.has(Permission.PAYMENTS));
+        overdueColumn.setVisible(access.has(Permission.PAYMENTS));
+        exportTenantsButton.setVisible(access.has(Permission.PAYMENTS));
+        exportTenantsButton.setManaged(access.has(Permission.PAYMENTS));
         if (allowed.isEmpty()) {
             Ui.message(messageLabel, "Your account has no permissions yet. Ask an administrator to give you access.", Ui.Kind.INFO);
         }
@@ -338,7 +404,8 @@ public class ManagerController {
         var request = requestTable.getSelectionModel().getSelectedItem();
         String status = statusChoice.getValue();
         if (request == null || status == null) return;
-        act(() -> service.setRequestStatus(request.id(), status), "Request marked " + status + ".", null);
+        String note = requestNoteField.getText();
+        act(() -> service.updateRequest(request.id(), status, note), "Request marked " + status + (note == null || note.isBlank() ? "." : ", with your note for the tenant."), null);
     }
 
     // ---------- tenants ----------
@@ -429,6 +496,7 @@ public class ManagerController {
         act(() -> service.recordPayment(tenant.email(), paid, date, note),
                 "Recorded " + Formats.money(paid) + " from " + tenant.email() + ".", () -> {
                     paymentAmountField.clear();
+                    lastPrefill = "";
                     paymentNoteField.clear();
                 });
     }
@@ -490,6 +558,64 @@ public class ManagerController {
         for (CheckBox box : permissionBoxes()) box.setSelected(false);
     }
 
+    @FXML private void onSaveMoveIn() {
+        var tenant = tenantTable.getSelectionModel().getSelectedItem();
+        LocalDate date = moveInPicker.getValue();
+        if (tenant == null || date == null) return;
+        act(() -> service.setMoveInDate(tenant.email(), date), tenant.email() + " moved in on " + Formats.date(date) + ".", null);
+    }
+
+    @FXML private void onExportTenants() {
+        Ui.saveText(tenantTable.getScene().getWindow(), "tenant-balances-" + LocalDate.now() + ".csv", Csv.balances(List.copyOf(tenants)), messageLabel);
+    }
+
+    @FXML private void onExportPayments() {
+        Ui.saveText(paymentTable.getScene().getWindow(), "payments-" + LocalDate.now() + ".csv", Csv.payments(List.copyOf(payments)), messageLabel);
+    }
+
+    @FXML private void onResetPassword() {
+        var account = accountTable.getSelectionModel().getSelectedItem();
+        if (account == null || busy.get()) return;
+        if (!Ui.confirm(accountTable.getScene().getWindow(), "Reset the password for " + account.email() + "? Their current password stops working and they must choose a new one.", "Reset password")) return;
+        busy.set(true);
+        Async.run(() -> {
+            String temporary = service.resetPassword(account.email());
+            ManagerService.Overview overview = null;
+            try { overview = service.overview(); } catch (SQLException ignored) { }
+            return new Object[] { temporary, overview };
+        }, result -> {
+            busy.set(false);
+            if (result[1] != null) render((ManagerService.Overview) result[1]);
+            Ui.message(messageLabel, "Password reset for " + account.email() + ".", Ui.Kind.SUCCESS);
+            Ui.showTemporaryPassword(accountTable.getScene().getWindow(), account.email(), (String) result[0]);
+        }, error -> {
+            busy.set(false);
+            Ui.message(messageLabel, DbErrors.describe(error, "reset the password"), Ui.Kind.ERROR);
+        });
+    }
+
+    @FXML private void onToggleActive() {
+        var account = accountTable.getSelectionModel().getSelectedItem();
+        if (account == null) return;
+        boolean turnOn = !account.active();
+        if (!turnOn && !Ui.confirm(accountTable.getScene().getWindow(),
+                "Turn off " + account.email() + "? They will not be able to log in or do anything until you turn them back on. Nothing is deleted.", "Turn off")) return;
+        act(() -> service.setAccountActive(account.email(), turnOn), account.email() + (turnOn ? " was turned on." : " was turned off."), null);
+    }
+
+    @FXML private void onChangePassword() {
+        PasswordDialog.open(welcomeLabel.getScene().getWindow(), email, text -> Ui.message(messageLabel, text, Ui.Kind.SUCCESS));
+    }
+
+    private static String nz(String text) { return text == null ? "" : text; }
+
+    private static <T> void bindSearch(TextField field, FilteredList<T> list, Function<T, String> text) {
+        field.textProperty().addListener((obs, old, query) -> {
+            String q = query == null ? "" : query.trim().toLowerCase();
+            list.setPredicate(item -> q.isEmpty() || text.apply(item).toLowerCase().contains(q));
+        });
+    }
+
     // ---------- navigation ----------
 
     @FXML private void onLogout() {
@@ -515,8 +641,20 @@ public class ManagerController {
                 setGraphic(badge);
             }
         });
+        TableColumn<ManagerService.RequestRow, String> priority = fixed(column("Priority", 90, ManagerService.RequestRow::priority), 90);
+        priority.setCellFactory(col -> new TableCell<>() {
+            @Override protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(null);
+                if (empty || item == null || "Normal".equals(item)) { setGraphic(null); setText(empty || item == null ? null : item); return; }
+                Label badge = new Label(item);
+                badge.getStyleClass().addAll("badge", "Urgent".equals(item) ? "badge-urgent" : "badge-low");
+                setGraphic(badge);
+            }
+        });
         requestTable.getColumns().setAll(List.of(
                 status,
+                priority,
                 fixed(column("Date", 120, r -> Formats.date(r.createdAt().toLocalDate())), 120),
                 fixed(column("Tenant", 230, ManagerService.RequestRow::email), 230),
                 fixed(column("Room", 80, r -> r.roomNumber() == null ? "-" : r.roomNumber()), 80),
@@ -527,16 +665,31 @@ public class ManagerController {
     }
 
     private void buildTenantTable() {
+        TableColumn<ManagerService.TenantRow, String> due = fixed(numeric(column("Balance due", 130, r -> Formats.money(r.due()))), 130);
+        TableColumn<ManagerService.TenantRow, String> late = fixed(numeric(column("Overdue", 120, r -> Formats.money(r.overdue()))), 120);
+        late.setCellFactory(col -> new TableCell<>() {
+            @Override protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty ? null : item);
+                getStyleClass().remove("cell-overdue");
+                if (!empty && getTableRow() != null && getTableRow().getItem() != null && getTableRow().getItem().overdue().signum() > 0) getStyleClass().add("cell-overdue");
+            }
+        });
+        dueColumn = due;
+        overdueColumn = late;
         tenantTable.getColumns().setAll(List.of(
-                column("Email", 300, ManagerService.TenantRow::email),
-                column("Username", 200, ManagerService.TenantRow::username),
-                fixed(column("Room", 160, t -> t.roomNumber() == null ? "Not assigned" : t.roomNumber()), 160)));
+                column("Email", 260, ManagerService.TenantRow::email),
+                fixed(column("Username", 130, ManagerService.TenantRow::username), 130),
+                fixed(column("Room", 100, t -> t.roomNumber() == null ? "No room" : t.roomNumber()), 100),
+                fixed(column("Moved in", 120, t -> t.movedInOn() == null ? "-" : Formats.date(t.movedInOn())), 120),
+                due, late));
+        tenantTable.setItems(visibleTenants);
         tenantTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
-        tenantTable.setPlaceholder(new Label("No tenants have registered yet."));
+        tenantTable.setPlaceholder(new Label("No tenants match."));
     }
 
     private void buildRoomTable() {
-        TableColumn<ManagerService.RoomRow, String> rent = fixed(numeric(column("Monthly rent", 140, r -> Formats.money(r.monthlyRent()))), 140);
+        TableColumn<ManagerService.RoomRow, String> rent = fixed(numeric(column("Rent / month", 180, r -> Formats.rentShort(r.monthlyRent(), r.capacity()))), 180);
         roomTable.getColumns().setAll(List.of(
                 fixed(column("Room", 90, ManagerService.RoomRow::number), 90),
                 fixed(column("Type", 100, ManagerService.RoomRow::roomType), 100),
@@ -555,6 +708,7 @@ public class ManagerController {
                 column("Tenant", 260, ManagerService.PaymentRow::email),
                 amount,
                 column("Note", 340, r -> r.note() == null ? "" : r.note())));
+        paymentTable.setItems(visiblePayments);
         paymentTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
         paymentTable.setPlaceholder(new Label("No payments recorded yet."));
     }
@@ -566,6 +720,7 @@ public class ManagerController {
                 fixed(column("Who", 200, ManagerService.HistoryRow::actor), 200),
                 fixed(column("Action", 160, ManagerService.HistoryRow::action), 160),
                 column("Details", 420, ManagerService.HistoryRow::details)));
+        historyTable.setItems(visibleHistory);
         historyTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
         historyTable.setPlaceholder(new Label("Nothing has been changed yet."));
     }
@@ -575,6 +730,7 @@ public class ManagerController {
                 column("Email", 260, ManagerService.AccountRow::email),
                 fixed(column("Username", 150, ManagerService.AccountRow::username), 150),
                 fixed(column("Role", 100, a -> capitalise(a.role().name())), 100),
+                fixed(column("Status", 185, a -> !a.active() ? "Turned off" : a.mustChangePassword() ? "Must change password" : "Active"), 185),
                 column("Access", 380, ManagerController::accessText)));
         accountTable.setItems(visibleAccounts);
         accountTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);

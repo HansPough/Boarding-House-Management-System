@@ -14,6 +14,7 @@
                 <Label fx:id="welcomeLabel" text="Welcome" styleClass="header-title" maxWidth="Infinity" />
             </VBox>
             <Button fx:id="refreshButton" text="Refresh" styleClass="header-button" onAction="#refresh" />
+            <Button text="Password" styleClass="header-button" onAction="#onChangePassword" />
             <Button fx:id="logoutButton" text="Log out" styleClass="header-button" onAction="#onLogout" />
         </HBox>
     </top>
@@ -36,6 +37,12 @@
                 <VBox fx:id="statCollected" styleClass="stat-card" spacing="3" HBox.hgrow="ALWAYS" maxWidth="Infinity">
                     <Label text="COLLECTED THIS MONTH" styleClass="stat-caption" />
                     <Label fx:id="collectedLabel" text="-" styleClass="stat-value" />
+                    <Label fx:id="collectedHintLabel" styleClass="stat-sub" />
+                </VBox>
+                <VBox fx:id="statOverdue" styleClass="stat-card" spacing="3" HBox.hgrow="ALWAYS" maxWidth="Infinity">
+                    <Label text="OVERDUE RENT" styleClass="stat-caption" />
+                    <Label fx:id="overdueLabel" text="-" styleClass="stat-value" />
+                    <Label fx:id="overdueHintLabel" styleClass="stat-sub" />
                 </VBox>
             </HBox>
 
@@ -54,7 +61,9 @@
                         <HBox alignment="CENTER_LEFT" spacing="10">
                             <Label text="Set status" styleClass="field-label" />
                             <ComboBox fx:id="statusChoice" prefWidth="160" />
-                            <Button fx:id="applyStatusButton" text="Update status" styleClass="primary-button" onAction="#onApplyStatus" />
+                            <Label text="Note to tenant" styleClass="field-label" />
+                            <TextField fx:id="requestNoteField" promptText="Optional. The tenant can read this." HBox.hgrow="ALWAYS" />
+                            <Button fx:id="applyStatusButton" text="Update" styleClass="primary-button" onAction="#onApplyStatus" />
                         </HBox>
                     </VBox>
                 </Tab>
@@ -62,13 +71,23 @@
                 <!-- Tenants -->
                 <Tab fx:id="tenantsTab" text="Tenants">
                     <VBox styleClass="tab-body" spacing="12">
-                        <Label text="Tenants can choose a free room themselves. Use this tab to place or move someone. Rooms that are full are not listed." styleClass="field-help" wrapText="true" />
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <TextField fx:id="tenantSearch" promptText="Search by email, name or room" prefWidth="300" />
+                            <Label text="Tenants can choose a free room themselves. Rooms that are full are not listed." styleClass="field-help" wrapText="true" HBox.hgrow="ALWAYS" maxWidth="Infinity" />
+                            <Button fx:id="exportTenantsButton" text="Export balances (CSV)" onAction="#onExportTenants" />
+                        </HBox>
                         <TableView fx:id="tenantTable" VBox.vgrow="ALWAYS" />
                         <HBox alignment="CENTER_LEFT" spacing="10">
                             <Label text="Room" styleClass="field-label" />
                             <ComboBox fx:id="roomChoice" prefWidth="380" promptText="Choose a room" />
                             <Button fx:id="assignButton" text="Assign room" styleClass="primary-button" onAction="#onAssignRoom" />
                             <Button fx:id="unassignButton" text="Remove from room" onAction="#onUnassignRoom" />
+                        </HBox>
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <Label text="Moved in on" styleClass="field-label" />
+                            <DatePicker fx:id="moveInPicker" prefWidth="170" />
+                            <Button fx:id="saveMoveInButton" text="Save move-in date" onAction="#onSaveMoveIn" />
+                            <Label text="Rent is charged from this month. Correcting it removes earlier charges." styleClass="field-help" />
                         </HBox>
                     </VBox>
                 </Tab>
@@ -91,7 +110,7 @@
                                 <TextField fx:id="roomCapacityField" promptText="1" />
                             </VBox>
                             <VBox spacing="6" prefWidth="170">
-                                <Label text="Monthly rent (PHP)" styleClass="field-label" />
+                                <Label text="Rent / month (PHP)" styleClass="field-label" />
                                 <TextField fx:id="roomRentField" promptText="2500.00" />
                             </VBox>
                             <VBox spacing="6" HBox.hgrow="ALWAYS" minWidth="0">
@@ -99,7 +118,7 @@
                                 <TextField fx:id="roomDescriptionField" promptText="Ground-floor room" />
                             </VBox>
                         </HBox>
-                        <Label text="Capacity 1 is a private room. Capacity 2 or more is shared. A room cannot hold fewer people than it has tenants." styleClass="field-help" wrapText="true" />
+                        <Label text="Capacity 1 is a private room, rented as a whole. 2 or more is shared: the rent is per person, so every tenant pays it." styleClass="field-help" wrapText="true" />
                         <HBox spacing="10" alignment="CENTER_LEFT">
                             <Button fx:id="addRoomButton" text="Add room" styleClass="primary-button" onAction="#onAddRoom" />
                             <Button fx:id="saveRoomButton" text="Save changes" onAction="#onSaveRoom" />
@@ -131,7 +150,12 @@
                             </VBox>
                             <Button fx:id="recordPaymentButton" text="Record payment" styleClass="primary-button" onAction="#onRecordPayment" />
                         </HBox>
-                        <Label text="Payments are records only. The app does not collect money." styleClass="field-help" />
+                        <Label fx:id="paymentHintLabel" styleClass="body-text" wrapText="true" maxWidth="Infinity" />
+                        <Label text="Payments are records only. The app does not collect money. They are applied to the oldest unpaid month first." styleClass="field-help" />
+                        <HBox alignment="CENTER_LEFT" spacing="10">
+                            <TextField fx:id="paymentSearch" promptText="Search payments" prefWidth="300" />
+                            <Button fx:id="exportPaymentsButton" text="Export payments (CSV)" onAction="#onExportPayments" />
+                        </HBox>
                         <TableView fx:id="paymentTable" VBox.vgrow="ALWAYS" />
                         <HBox alignment="CENTER_LEFT">
                             <Button fx:id="deletePaymentButton" text="Delete selected payment" styleClass="danger-button" onAction="#onDeletePayment" />
@@ -143,6 +167,7 @@
                 <Tab fx:id="historyTab" text="History">
                     <VBox styleClass="tab-body" spacing="12">
                         <Label text="Every change made through the app: who did it, what, and when. The latest 500 entries are shown." styleClass="field-help" wrapText="true" />
+                        <TextField fx:id="historySearch" promptText="Search by who, what or details" prefWidth="320" maxWidth="320" />
                         <TableView fx:id="historyTable" VBox.vgrow="ALWAYS" />
                     </VBox>
                 </Tab>
@@ -185,6 +210,8 @@
                         <HBox spacing="10" alignment="CENTER_LEFT">
                             <Button fx:id="createAccountButton" text="Create account" styleClass="primary-button" onAction="#onCreateAccount" />
                             <Button fx:id="saveAccessButton" text="Save access" onAction="#onSaveAccess" />
+                            <Button fx:id="resetPasswordButton" text="Reset password" onAction="#onResetPassword" />
+                            <Button fx:id="toggleActiveButton" text="Turn off" styleClass="danger-button" onAction="#onToggleActive" />
                             <Button fx:id="clearAccountButton" text="Clear form" onAction="#onClearAccount" />
                         </HBox>
                     </VBox>

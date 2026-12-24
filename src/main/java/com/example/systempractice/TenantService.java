@@ -21,19 +21,25 @@ public class TenantService {
         public int freeSpaces() { return Math.max(0, capacity - occupants); }
     }
     public record Payment(BigDecimal amount, LocalDate paidOn, String note) { }
-    public record Request(String description, String status, LocalDateTime createdAt) { }
+    public record Request(String description, String status, String priority, String staffNote, LocalDateTime createdAt) { }
+    /** What the tenant owes. due is everything unpaid; overdue is the part that is past its grace period. */
+    public record RentSummary(BigDecimal due, BigDecimal overdue, BigDecimal credit, LocalDate movedInOn) {
+        static final RentSummary NONE = new RentSummary(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, null);
+    }
     /** Everything the tenant screen shows, loaded together over a single connection. */
-    public record Dashboard(Optional<Room> room, List<Payment> payments, List<Request> requests, List<RoomOption> availableRooms) { }
+    public record Dashboard(Optional<Room> room, List<Payment> payments, List<Request> requests, List<RoomOption> availableRooms, RentSummary rent) { }
     private final AccountService.ConnectionFactory connections;
     public TenantService(AccountService.ConnectionFactory connections) { this.connections = connections; }
 
     public Dashboard dashboard(String email) throws SQLException {
         email = normalizeEmail(email);
-        if (email.isEmpty()) return new Dashboard(Optional.empty(), List.of(), List.of(), List.of());
+        if (email.isEmpty()) return new Dashboard(Optional.empty(), List.of(), List.of(), List.of(), RentSummary.NONE);
         try (Connection conn = connections.open()) {
+            LocalDate today = LocalDate.now();
+            RentCharges.generate(conn, today, email);
             Optional<Room> room = room(conn, email);
             // Rooms to choose from are only needed while the tenant has none.
-            return new Dashboard(room, payments(conn, email), requests(conn, email), room.isPresent() ? List.of() : availableRooms(conn));
+            return new Dashboard(room, payments(conn, email), requests(conn, email), room.isPresent() ? List.of() : availableRooms(conn), rentSummary(conn, email, today));
         }
     }
 
@@ -78,10 +84,10 @@ public class TenantService {
 
     private List<Request> requests(Connection conn, String email) throws SQLException {
         List<Request> result = new ArrayList<>();
-        try (PreparedStatement stmt = conn.prepareStatement("SELECT description, status, created_at FROM maintenance_requests WHERE user_email = ? ORDER BY created_at DESC, id DESC")) {
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT description, status, priority, staff_note, created_at FROM maintenance_requests WHERE user_email = ? ORDER BY created_at DESC, id DESC")) {
             stmt.setString(1, email);
             try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) result.add(new Request(rs.getString(1), rs.getString(2), rs.getTimestamp(3).toLocalDateTime()));
+                while (rs.next()) result.add(new Request(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getTimestamp(5).toLocalDateTime()));
             }
         }
         return result;
@@ -130,7 +136,7 @@ public class TenantService {
                         if (rs.next()) throw new IllegalArgumentException("You already have a room. Ask your manager if you need to change it.");
                     }
                 }
-                String number = RoomAssignments.assign(conn, tenant, roomId);
+                String number = RoomAssignments.assign(conn, tenant, roomId, LocalDate.now());
                 AuditLog.record(conn, tenant, "Room chosen", tenant + " chose room " + number + ".");
                 conn.commit();
             } catch (Throwable t) {
@@ -140,15 +146,28 @@ public class TenantService {
         }
     }
 
-    public void submitRequest(String email, String description) throws SQLException {
+    private RentSummary rentSummary(Connection conn, String email, LocalDate today) throws SQLException {
+        RentCharges.Balance b = RentCharges.balances(conn, today, email).getOrDefault(email, RentCharges.Balance.NONE);
+        LocalDate movedIn = null;
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT moved_in_on FROM tenant_rooms WHERE user_email = ?")) {
+            stmt.setString(1, email);
+            try (ResultSet rs = stmt.executeQuery()) { if (rs.next()) movedIn = rs.getDate(1).toLocalDate(); }
+        }
+        return new RentSummary(b.due(), b.overdue(), b.credit(), movedIn);
+    }
+
+    public void submitRequest(String email, String description) throws SQLException { submitRequest(email, description, "Normal"); }
+
+    public void submitRequest(String email, String description, String priority) throws SQLException {
+        if (priority == null || !ManagerService.PRIORITIES.contains(priority)) throw new IllegalArgumentException("Choose Low, Normal or Urgent.");
         if (email == null) throw new IllegalArgumentException("You must be logged in to submit a maintenance request.");
         email = normalizeEmail(email);
         if (email.isEmpty()) throw new IllegalArgumentException("You must be logged in to submit a maintenance request.");
         if (description == null) throw new IllegalArgumentException("Enter a request of up to 1,000 characters.");
         String value = description.trim();
         if (value.isEmpty() || value.length() > 1000) throw new IllegalArgumentException("Enter a request of up to 1,000 characters.");
-        try (Connection conn = connections.open(); PreparedStatement stmt = conn.prepareStatement("INSERT INTO maintenance_requests (user_email, description) VALUES (?, ?)")) {
-            stmt.setString(1, email); stmt.setString(2, value); stmt.executeUpdate();
+        try (Connection conn = connections.open(); PreparedStatement stmt = conn.prepareStatement("INSERT INTO maintenance_requests (user_email, description, priority) VALUES (?, ?, ?)")) {
+            stmt.setString(1, email); stmt.setString(2, value); stmt.setString(3, priority); stmt.executeUpdate();
         }
     }
 

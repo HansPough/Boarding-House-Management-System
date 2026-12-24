@@ -23,6 +23,21 @@ final class Formats {
         return CURRENCY_SYMBOL + format.format(amount);
     }
 
+    /**
+     * Rent for a room: a private room (capacity 1) is rented as a whole, so the price is "per room";
+     * a shared room is priced per person, so every tenant in it pays this amount.
+     */
+    static String rent(BigDecimal amount, int capacity) { return rent(amount, capacity, Locale.getDefault()); }
+
+    static String rent(BigDecimal amount, int capacity, Locale locale) {
+        return money(amount, locale) + (capacity > 1 ? " per person" : " per room");
+    }
+
+    /** Compact form for table cells. */
+    static String rentShort(BigDecimal amount, int capacity) {
+        return money(amount) + (capacity > 1 ? " / person" : " / room");
+    }
+
     static String date(LocalDate date) { return date(date, Locale.getDefault()); }
 
     static String date(LocalDate date, Locale locale) {

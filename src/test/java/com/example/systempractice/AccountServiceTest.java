@@ -15,7 +15,9 @@ class AccountServiceTest {
     @BeforeEach void setup() throws Exception {
         try (Connection conn = DriverManager.getConnection(URL)) {
             conn.createStatement().execute("DROP TABLE IF EXISTS users");
-            conn.createStatement().execute("CREATE TABLE users (email VARCHAR(254) NOT NULL UNIQUE, username VARCHAR(100) NOT NULL UNIQUE, password VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL DEFAULT 'tenant', permissions VARCHAR(255) NOT NULL DEFAULT '')");
+            conn.createStatement().execute("CREATE TABLE users (email VARCHAR(254) NOT NULL UNIQUE, username VARCHAR(100) NOT NULL UNIQUE, password VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL DEFAULT 'tenant', permissions VARCHAR(255) NOT NULL DEFAULT '', active BOOLEAN NOT NULL DEFAULT TRUE, must_change_password BOOLEAN NOT NULL DEFAULT FALSE, failed_logins INT NOT NULL DEFAULT 0, locked_until TIMESTAMP NULL)");
+            conn.createStatement().execute("DROP TABLE IF EXISTS audit_log");
+            conn.createStatement().execute("CREATE TABLE audit_log (id BIGINT AUTO_INCREMENT PRIMARY KEY, occurred_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, actor_email VARCHAR(254) NOT NULL, action VARCHAR(60) NOT NULL, details VARCHAR(500) NOT NULL DEFAULT '')");
         }
     }
 
@@ -133,5 +135,81 @@ class AccountServiceTest {
         assertEquals(java.util.EnumSet.allOf(Permission.class), Access.of(AccountService.Role.MANAGER, "").permissions());
         assertTrue(Access.of(AccountService.Role.TENANT, "ROOMS").permissions().isEmpty());
         assertEquals(java.util.EnumSet.of(Permission.ROOMS), Access.of(AccountService.Role.STAFF, "ROOMS").permissions());
+    }
+
+    // ---------- lockout, turned-off accounts, password changes ----------
+
+    /** A clock the tests can move forward. */
+    private static final class TestClock extends java.time.Clock {
+        java.time.Instant now = java.time.Instant.parse("2026-12-20T10:00:00Z");
+        @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+        @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+        @Override public java.time.Instant instant() { return now; }
+        void advance(java.time.Duration d) { now = now.plus(d); }
+    }
+
+    private void update(String sql) throws Exception {
+        try (Connection conn = DriverManager.getConnection(URL)) { conn.createStatement().execute(sql); }
+    }
+
+    @Test void repeatedWrongPasswordsLockTheAccountAndItUnlocksLater() throws Exception {
+        TestClock clock = new TestClock();
+        AccountService service = new AccountService(() -> DriverManager.getConnection(URL), clock);
+        service.signup("user@example.com", "user", "password123");
+        for (int i = 1; i < AccountService.MAX_FAILED_LOGINS; i++) {
+            assertEquals(AccountService.LoginStatus.WRONG, service.attempt("user@example.com", "nope-" + i).status());
+        }
+        var locked = service.attempt("user@example.com", "nope-last");
+        assertEquals(AccountService.LoginStatus.LOCKED, locked.status());
+        assertNotNull(locked.lockedUntil());
+        // while locked even the right password is refused, without being checked
+        assertEquals(AccountService.LoginStatus.LOCKED, service.attempt("user@example.com", "password123").status());
+        clock.advance(AccountService.LOCK_TIME.minusSeconds(1));
+        assertEquals(AccountService.LoginStatus.LOCKED, service.attempt("user@example.com", "password123").status());
+        clock.advance(java.time.Duration.ofSeconds(2));
+        assertTrue(service.attempt("user@example.com", "password123").ok());
+        // a successful login starts the count again
+        for (int i = 1; i < AccountService.MAX_FAILED_LOGINS; i++) service.attempt("user@example.com", "nope");
+        assertTrue(service.attempt("user@example.com", "password123").ok());
+        for (int i = 1; i < AccountService.MAX_FAILED_LOGINS; i++) assertEquals(AccountService.LoginStatus.WRONG, service.attempt("user@example.com", "nope").status());
+    }
+
+    @Test void unknownEmailsAreJustWrongAndNeverLockAnything() throws Exception {
+        for (int i = 0; i < 10; i++) assertEquals(AccountService.LoginStatus.WRONG, accounts.attempt("ghost@example.com", "whatever1").status());
+    }
+
+    @Test void turnedOffAccountsCannotSignInEvenWithTheRightPassword() throws Exception {
+        accounts.signup("off@example.com", "off", "password123");
+        update("UPDATE users SET active = FALSE WHERE email = 'off@example.com'");
+        assertEquals(AccountService.LoginStatus.DISABLED, accounts.attempt("off@example.com", "password123").status());
+        assertFalse(accounts.login("off@example.com", "password123"));
+        assertEquals(AccountService.LoginStatus.WRONG, accounts.attempt("off@example.com", "bad-password").status()); // does not reveal the status
+        update("UPDATE users SET active = TRUE WHERE email = 'off@example.com'");
+        assertTrue(accounts.login("off@example.com", "password123"));
+    }
+
+    @Test void temporaryPasswordsMustBeChangedAndChangingClearsTheFlag() throws Exception {
+        accounts.signup("temp@example.com", "temp", "password123");
+        update("UPDATE users SET must_change_password = TRUE WHERE email = 'temp@example.com'");
+        var first = accounts.attempt("temp@example.com", "password123");
+        assertTrue(first.ok());
+        assertTrue(first.mustChangePassword());
+
+        assertEquals(AccountService.PasswordChangeResult.WRONG_CURRENT, accounts.changePassword("temp@example.com", "not-it-at-all", "brand-new-pass"));
+        assertEquals(AccountService.PasswordChangeResult.INVALID_NEW, accounts.changePassword("temp@example.com", "password123", "short"));
+        assertEquals(AccountService.PasswordChangeResult.SAME_AS_OLD, accounts.changePassword("temp@example.com", "password123", "password123"));
+        assertTrue(accounts.attempt("temp@example.com", "password123").mustChangePassword()); // nothing changed yet
+
+        assertEquals(AccountService.PasswordChangeResult.CHANGED, accounts.changePassword(" TEMP@example.com ", "password123", "brand-new-pass"));
+        assertFalse(accounts.login("temp@example.com", "password123"));
+        var after = accounts.attempt("temp@example.com", "brand-new-pass");
+        assertTrue(after.ok());
+        assertFalse(after.mustChangePassword());
+        try (Connection conn = DriverManager.getConnection(URL); ResultSet rs = conn.createStatement().executeQuery("SELECT actor_email, action, details FROM audit_log")) {
+            assertTrue(rs.next());
+            assertEquals("Password changed", rs.getString(2));
+            assertFalse(rs.getString(3).contains("brand-new-pass")); // a password never goes in the history
+            assertFalse(rs.next());
+        }
     }
 }

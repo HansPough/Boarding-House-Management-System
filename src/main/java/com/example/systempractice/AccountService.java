@@ -4,13 +4,30 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Locale;
 import java.util.Optional;
 
 public class AccountService {
     @FunctionalInterface public interface ConnectionFactory { Connection open() throws SQLException; }
+    /** After this many wrong passwords in a row an account is locked for {@link #LOCK_TIME}. */
+    public static final int MAX_FAILED_LOGINS = 5;
+    public static final Duration LOCK_TIME = Duration.ofMinutes(15);
+
     private final ConnectionFactory connections;
-    public AccountService(ConnectionFactory connections) { this.connections = connections; }
+    private final Clock clock;
+    public AccountService(ConnectionFactory connections) { this(connections, Clock.systemDefaultZone()); }
+    public AccountService(ConnectionFactory connections, Clock clock) { this.connections = connections; this.clock = clock; }
+
+    public enum LoginStatus { OK, WRONG, LOCKED, DISABLED }
+    public record LoginResult(LoginStatus status, Role role, boolean mustChangePassword, LocalDateTime lockedUntil) {
+        static LoginResult of(LoginStatus status) { return new LoginResult(status, null, false, null); }
+        public boolean ok() { return status == LoginStatus.OK; }
+    }
+    public enum PasswordChangeResult { CHANGED, WRONG_CURRENT, INVALID_NEW, SAME_AS_OLD }
 
     public enum Role {
         TENANT, STAFF, MANAGER, ADMIN;
@@ -77,21 +94,54 @@ public class AccountService {
         return authenticate(email, password).isPresent();
     }
 
-    /** Returns the account's role when the email and password are correct, otherwise empty. */
+    /** Returns the account's role when the email and password are correct and the account may sign in. */
     public Optional<Role> authenticate(String email, String password) throws SQLException {
-        if (email == null || password == null) return Optional.empty();
+        LoginResult result = attempt(email, password);
+        return result.ok() ? Optional.of(result.role()) : Optional.empty();
+    }
+
+    /**
+     * Checks a login. Wrong passwords are counted: after {@link #MAX_FAILED_LOGINS} in a row the account is
+     * locked for {@link #LOCK_TIME}. A locked account is refused without even checking the password.
+     */
+    public LoginResult attempt(String email, String password) throws SQLException {
+        if (email == null || password == null) return LoginResult.of(LoginStatus.WRONG);
         email = normalizeEmail(email);
-        if (email.isEmpty()) return Optional.empty();
-        try (Connection conn = connections.open(); PreparedStatement stmt = conn.prepareStatement("SELECT password, role FROM users WHERE email = ?")) {
-            stmt.setString(1, email);
+        if (email.isEmpty()) return LoginResult.of(LoginStatus.WRONG);
+        try (Connection conn = connections.open()) {
             String stored;
             Role role;
-            try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) return Optional.empty();
-                stored = rs.getString("password");
-                role = Role.fromDatabase(rs.getString("role"));
+            boolean active, mustChange;
+            int failed;
+            LocalDateTime lockedUntil;
+            try (PreparedStatement stmt = conn.prepareStatement("SELECT password, role, active, must_change_password, failed_logins, locked_until FROM users WHERE email = ?")) {
+                stmt.setString(1, email);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    if (!rs.next()) return LoginResult.of(LoginStatus.WRONG);
+                    stored = rs.getString("password");
+                    role = Role.fromDatabase(rs.getString("role"));
+                    active = rs.getBoolean("active");
+                    mustChange = rs.getBoolean("must_change_password");
+                    failed = rs.getInt("failed_logins");
+                    Timestamp ts = rs.getTimestamp("locked_until");
+                    lockedUntil = ts == null ? null : ts.toLocalDateTime();
+                }
             }
-            if (!PasswordHasher.verifyPassword(password, stored)) return Optional.empty();
+            LocalDateTime now = LocalDateTime.now(clock);
+            if (lockedUntil != null && lockedUntil.isAfter(now)) return new LoginResult(LoginStatus.LOCKED, null, false, lockedUntil);
+
+            if (!PasswordHasher.verifyPassword(password, stored)) {
+                failed++;
+                if (failed >= MAX_FAILED_LOGINS) {
+                    LocalDateTime until = now.plus(LOCK_TIME);
+                    trySetLoginState(conn, email, 0, until);
+                    return new LoginResult(LoginStatus.LOCKED, null, false, until);
+                }
+                trySetLoginState(conn, email, failed, null);
+                return LoginResult.of(LoginStatus.WRONG);
+            }
+            if (failed != 0 || lockedUntil != null) trySetLoginState(conn, email, 0, null);
+            if (!active) return LoginResult.of(LoginStatus.DISABLED);
             if (PasswordHasher.needsUpgrade(stored)) {
                 // Best effort: the password is already verified, so a failed or raced upgrade
                 // must not lock out a valid login. The old hash is simply upgraded next time.
@@ -101,7 +151,55 @@ public class AccountService {
                 } catch (SQLException ignored) {
                 }
             }
-            return Optional.of(role);
+            return new LoginResult(LoginStatus.OK, role, mustChange, null);
+        }
+    }
+
+    /** Best effort: if the counter cannot be saved (for example no UPDATE permission) the login result is unchanged. */
+    private static void trySetLoginState(Connection conn, String email, int failed, LocalDateTime lockedUntil) {
+        try { setLoginState(conn, email, failed, lockedUntil); } catch (SQLException ignored) { }
+    }
+
+    private static void setLoginState(Connection conn, String email, int failed, LocalDateTime lockedUntil) throws SQLException {
+        try (PreparedStatement stmt = conn.prepareStatement("UPDATE users SET failed_logins = ?, locked_until = ? WHERE email = ?")) {
+            stmt.setInt(1, failed);
+            stmt.setTimestamp(2, lockedUntil == null ? null : Timestamp.valueOf(lockedUntil));
+            stmt.setString(3, email);
+            stmt.executeUpdate();
+        }
+    }
+
+    static boolean isValidPassword(String password) { return password != null && password.length() >= 8 && password.length() <= 256; }
+
+    /** Changes the password after checking the current one. Also ends a "must change password" requirement. */
+    public PasswordChangeResult changePassword(String email, String currentPassword, String newPassword) throws SQLException {
+        email = normalizeEmail(email);
+        if (!isValidPassword(newPassword)) return PasswordChangeResult.INVALID_NEW;
+        if (currentPassword == null) return PasswordChangeResult.WRONG_CURRENT;
+        try (Connection conn = connections.open()) {
+            conn.setAutoCommit(false);
+            try {
+                String stored;
+                try (PreparedStatement stmt = conn.prepareStatement("SELECT password FROM users WHERE email = ?")) {
+                    stmt.setString(1, email);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        if (!rs.next()) return PasswordChangeResult.WRONG_CURRENT;
+                        stored = rs.getString(1);
+                    }
+                }
+                if (!PasswordHasher.verifyPassword(currentPassword, stored)) return PasswordChangeResult.WRONG_CURRENT;
+                if (newPassword.equals(currentPassword)) return PasswordChangeResult.SAME_AS_OLD;
+                try (PreparedStatement stmt = conn.prepareStatement("UPDATE users SET password = ?, must_change_password = FALSE WHERE email = ?")) {
+                    stmt.setString(1, PasswordHasher.hashPassword(newPassword)); stmt.setString(2, email);
+                    stmt.executeUpdate();
+                }
+                AuditLog.record(conn, email, "Password changed", email + " changed their own password.");
+                conn.commit();
+                return PasswordChangeResult.CHANGED;
+            } catch (Throwable t) {
+                try { conn.rollback(); } catch (SQLException ignored) { }
+                throw t;
+            }
         }
     }
 

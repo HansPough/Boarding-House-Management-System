@@ -19,6 +19,10 @@ ALTER TABLE rooms
     ADD CONSTRAINT rooms_capacity_check CHECK (capacity BETWEEN 1 AND 20);
 UPDATE rooms r SET capacity = LEAST(20, GREATEST(1, (SELECT COUNT(*) FROM tenant_rooms t WHERE t.room_id = r.id)));
 
+-- Rent rule: monthly_rent is per room for a private room (capacity 1) and PER PERSON for a shared room.
+-- If you had entered the whole-room price for any shared room, convert it once (uncomment, run once):
+-- UPDATE rooms SET monthly_rent = ROUND(monthly_rent / capacity, 2) WHERE capacity > 1;
+
 -- Audit history
 CREATE TABLE IF NOT EXISTS audit_log (
     id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,

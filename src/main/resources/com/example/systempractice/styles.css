@@ -135,6 +135,7 @@
 .card-title { -fx-text-fill: #244a63; -fx-font-size: 17px; -fx-font-weight: bold; }
 .card-count { -fx-text-fill: #607d8b; -fx-font-size: 12.5px; }
 .stat-caption { -fx-text-fill: #7b8fa0; -fx-font-size: 11px; -fx-font-weight: bold; }
+.stat-sub { -fx-text-fill: #7b8fa0; -fx-font-size: 12px; }
 .stat-value { -fx-text-fill: #1f2d3a; -fx-font-size: 22px; -fx-font-weight: bold; }
 .body-text { -fx-text-fill: #344b5e; }
 .empty-label { -fx-text-fill: #7b8fa0; -fx-padding: 6 0; }
@@ -224,3 +225,10 @@
 
 .dialog-pane { -fx-background-color: white; }
 .dialog-pane .label { -fx-text-fill: #1f2d3a; }
+
+/* ===== Rent, priority and search ===== */
+.badge-overdue, .badge-urgent { -fx-background-color: #fee4e2; -fx-text-fill: #b42318; }
+.badge-low { -fx-background-color: #e2e8f0; -fx-text-fill: #475569; }
+.badge-credit { -fx-background-color: #dbeafe; -fx-text-fill: #1d4ed8; }
+.cell-overdue { -fx-text-fill: #b42318; -fx-font-weight: bold; }
+.staff-note { -fx-text-fill: #175cd3; -fx-font-size: 13px; }

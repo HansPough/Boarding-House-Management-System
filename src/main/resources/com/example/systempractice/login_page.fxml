@@ -65,6 +65,23 @@
                     <Hyperlink text="Log in" onAction="#onBackToLoginClick" />
                 </HBox>
             </VBox>
+
+            <!-- FIRST-LOGIN PASSWORD CHANGE -->
+            <VBox fx:id="changePane" spacing="14" visible="false" managed="false">
+                <VBox spacing="6">
+                    <Label text="New password" styleClass="field-label" />
+                    <PasswordField fx:id="newPasswordField" promptText="At least 8 characters" />
+                </VBox>
+                <VBox spacing="6">
+                    <Label text="Confirm new password" styleClass="field-label" />
+                    <PasswordField fx:id="confirmNewPasswordField" promptText="Type it again" onAction="#onChangePasswordClick" />
+                </VBox>
+                <Label fx:id="changeMessageLabel" wrapText="true" maxWidth="Infinity" visible="false" managed="false" />
+                <Button fx:id="changePasswordButton" text="Save and continue" styleClass="primary-button" maxWidth="Infinity" onAction="#onChangePasswordClick" />
+                <HBox alignment="CENTER">
+                    <Hyperlink text="Cancel" onAction="#onCancelChangeClick" />
+                </HBox>
+            </VBox>
         </VBox>
     </StackPane>
 </ScrollPane>

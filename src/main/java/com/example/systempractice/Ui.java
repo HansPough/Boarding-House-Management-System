@@ -114,4 +114,39 @@ final class Ui {
             default -> "badge-closed";
         };
     }
+
+    /** Asks where to save, then writes the text as UTF-8 (with a byte-order mark so Excel reads the peso sign and names). */
+    static void saveText(Window owner, String suggestedName, String content, Label messageLabel) {
+        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("Save as");
+        chooser.setInitialFileName(suggestedName);
+        chooser.getExtensionFilters().add(new javafx.stage.FileChooser.ExtensionFilter("CSV files", "*.csv"));
+        java.io.File file = chooser.showSaveDialog(owner);
+        if (file == null) return;
+        try {
+            java.nio.file.Files.writeString(file.toPath(), "\uFEFF" + content, java.nio.charset.StandardCharsets.UTF_8);
+            message(messageLabel, "Saved " + file.getName() + ".", Kind.SUCCESS);
+        } catch (IOException e) {
+            message(messageLabel, "Could not save the file: " + (e.getMessage() == null ? "unknown error" : e.getMessage()), Kind.ERROR);
+        }
+    }
+
+    /** Shows a temporary password once, in a box it can be copied from. */
+    static void showTemporaryPassword(Window owner, String email, String password) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION, null, ButtonType.OK);
+        alert.initOwner(owner);
+        alert.setTitle("Temporary password");
+        alert.setHeaderText(null);
+        Label text = new Label("Temporary password for " + email + ". It is shown only now. They must choose their own password the first time they log in.");
+        text.setWrapText(true);
+        javafx.scene.control.TextField field = new javafx.scene.control.TextField(password);
+        field.setEditable(false);
+        field.setStyle("-fx-font-family: monospace; -fx-font-size: 18px;");
+        alert.getDialogPane().setContent(new javafx.scene.layout.VBox(10, text, field));
+        alert.getDialogPane().getStylesheets().add(Ui.class.getResource("styles.css").toExternalForm());
+        alert.getDialogPane().getStyleClass().add("root");
+        alert.getDialogPane().setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        alert.getDialogPane().setPrefWidth(480);
+        alert.showAndWait();
+    }
 }

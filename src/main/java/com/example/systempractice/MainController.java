@@ -1,6 +1,8 @@
 package com.example.systempractice;
 
 import java.io.IOException;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
 import javafx.application.Platform;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
@@ -13,10 +15,19 @@ import javafx.stage.Stage;
 public class MainController {
     private final AccountService accounts = new AccountService(database_server::getConnection);
     private boolean busy;
+    // kept in memory only between a login with a temporary password and choosing a new one
+    private String pendingEmail;
+    private String pendingPassword;
+    private AccountService.Role pendingRole;
     @FXML private Label formTitle;
     @FXML private Label formHint;
     @FXML private VBox loginPane;
     @FXML private VBox signupPane;
+    @FXML private VBox changePane;
+    @FXML private PasswordField newPasswordField;
+    @FXML private PasswordField confirmNewPasswordField;
+    @FXML private Button changePasswordButton;
+    @FXML private Label changeMessageLabel;
     @FXML private TextField loginEmailField;
     @FXML private PasswordField loginPasswordField;
     @FXML private Button loginButton;
@@ -35,6 +46,9 @@ public class MainController {
         Ui.limit(signupUsernameField, 100);
         Ui.limit(signupPasswordField, 256);
         Ui.limit(signupConfirmPasswordField, 256);
+        Ui.limit(newPasswordField, 256);
+        Ui.limit(confirmNewPasswordField, 256);
+        newPasswordField.setOnAction(e -> confirmNewPasswordField.requestFocus());
         // Enter moves to the next field; Enter in the last field submits (set in the FXML).
         loginEmailField.setOnAction(e -> loginPasswordField.requestFocus());
         signupEmailField.setOnAction(e -> signupUsernameField.requestFocus());
@@ -54,19 +68,89 @@ public class MainController {
         }
         Ui.hide(loginMessageLabel);
         setBusy(true);
-        Async.run(() -> accounts.authenticate(email, password), role -> {
-            if (role.isEmpty()) {
-                setBusy(false);
-                loginPasswordField.clear();
-                loginPasswordField.requestFocus();
-                Ui.message(loginMessageLabel, "Incorrect email or password.", Ui.Kind.ERROR);
-                return;
+        Async.run(() -> accounts.attempt(email, password), result -> {
+            switch (result.status()) {
+                case OK -> {
+                    if (result.mustChangePassword()) {
+                        pendingEmail = AccountService.normalizeEmail(email);
+                        pendingPassword = password;
+                        pendingRole = result.role();
+                        setBusy(false);
+                        showChangeForm();
+                        return;
+                    }
+                    openDashboard(AccountService.normalizeEmail(email), result.role());
+                }
+                case LOCKED -> {
+                    setBusy(false);
+                    loginPasswordField.clear();
+                    String until = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(result.lockedUntil());
+                    Ui.message(loginMessageLabel, "Too many wrong passwords. This account is locked until " + until + ".", Ui.Kind.ERROR);
+                }
+                case DISABLED -> {
+                    setBusy(false);
+                    loginPasswordField.clear();
+                    Ui.message(loginMessageLabel, "This account has been turned off. Ask an administrator.", Ui.Kind.ERROR);
+                }
+                default -> {
+                    setBusy(false);
+                    loginPasswordField.clear();
+                    loginPasswordField.requestFocus();
+                    Ui.message(loginMessageLabel, "Incorrect email or password.", Ui.Kind.ERROR);
+                }
             }
-            openDashboard(AccountService.normalizeEmail(email), role.get());
         }, error -> {
             setBusy(false);
             Ui.message(loginMessageLabel, DbErrors.describe(error, "log in"), Ui.Kind.ERROR);
         });
+    }
+
+    @FXML private void onChangePasswordClick() {
+        if (busy || pendingEmail == null) return;
+        String fresh = newPasswordField.getText();
+        if (!fresh.equals(confirmNewPasswordField.getText())) {
+            Ui.message(changeMessageLabel, "The two passwords do not match.", Ui.Kind.ERROR);
+            return;
+        }
+        Ui.hide(changeMessageLabel);
+        setBusy(true);
+        String email = pendingEmail, temporary = pendingPassword;
+        Async.run(() -> accounts.changePassword(email, temporary, fresh), result -> {
+            switch (result) {
+                case CHANGED -> {
+                    AccountService.Role role = pendingRole;
+                    clearPending();
+                    openDashboard(email, role);
+                }
+                case INVALID_NEW -> { setBusy(false); Ui.message(changeMessageLabel, "The password must be 8 to 256 characters.", Ui.Kind.ERROR); }
+                case SAME_AS_OLD -> { setBusy(false); Ui.message(changeMessageLabel, "Choose a password different from the temporary one.", Ui.Kind.ERROR); }
+                case WRONG_CURRENT -> {
+                    setBusy(false);
+                    clearPending();
+                    showLoginForm();
+                    Ui.message(loginMessageLabel, "That temporary password is no longer valid. Log in again.", Ui.Kind.ERROR);
+                }
+            }
+        }, error -> {
+            setBusy(false);
+            Ui.message(changeMessageLabel, DbErrors.describe(error, "change the password"), Ui.Kind.ERROR);
+        });
+    }
+
+    @FXML private void onCancelChangeClick() {
+        if (busy) return;
+        clearPending();
+        showLoginForm();
+        loginEmailField.requestFocus();
+    }
+
+    private void clearPending() {
+        pendingEmail = null;
+        pendingPassword = null;
+        pendingRole = null;
+        newPasswordField.clear();
+        confirmNewPasswordField.clear();
+        Ui.hide(changeMessageLabel);
     }
 
     private void openDashboard(String email, AccountService.Role role) {
@@ -143,7 +227,18 @@ public class MainController {
         formHint.setText("Welcome back. Enter your details to continue.");
         Ui.hide(signupMessageLabel);
         setPane(signupPane, false);
+        setPane(changePane, false);
         setPane(loginPane, true);
+    }
+
+    private void showChangeForm() {
+        formTitle.setText("Choose a new password");
+        formHint.setText("You signed in with a temporary password. Choose your own to continue.");
+        Ui.hide(loginMessageLabel);
+        setPane(loginPane, false);
+        setPane(signupPane, false);
+        setPane(changePane, true);
+        newPasswordField.requestFocus();
     }
 
     private void showSignupForm() {
@@ -151,6 +246,7 @@ public class MainController {
         formHint.setText("Use the email your landlord has on record.");
         Ui.hide(loginMessageLabel);
         setPane(loginPane, false);
+        setPane(changePane, false);
         setPane(signupPane, true);
     }
 
@@ -163,6 +259,8 @@ public class MainController {
         busy = value;
         loginPane.setDisable(value);
         signupPane.setDisable(value);
+        changePane.setDisable(value);
+        changePasswordButton.setText(value ? "Saving..." : "Save and continue");
         loginButton.setText(value ? "Signing in..." : "Log in");
         signupButton.setText(value ? "Creating account..." : "Create account");
     }

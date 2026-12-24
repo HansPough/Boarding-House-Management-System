@@ -17,14 +17,15 @@ class TenantServiceTest {
             s.execute("DROP ALL OBJECTS");
             s.execute("CREATE TABLE users (email VARCHAR(254) PRIMARY KEY, role VARCHAR(20) NOT NULL DEFAULT 'tenant')");
             s.execute("CREATE TABLE rooms (id BIGINT PRIMARY KEY, room_number VARCHAR(50), description VARCHAR(500), monthly_rent DECIMAL(10,2), room_type VARCHAR(20) NOT NULL DEFAULT 'Standard', capacity INT NOT NULL DEFAULT 1)");
-            s.execute("CREATE TABLE tenant_rooms (user_email VARCHAR(254) PRIMARY KEY REFERENCES users(email), room_id BIGINT REFERENCES rooms(id))");
+            s.execute("CREATE TABLE tenant_rooms (user_email VARCHAR(254) PRIMARY KEY REFERENCES users(email), room_id BIGINT REFERENCES rooms(id), moved_in_on DATE NOT NULL DEFAULT CURRENT_DATE)");
+            s.execute("CREATE TABLE rent_charges (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) NOT NULL REFERENCES users(email), period DATE NOT NULL, amount DECIMAL(10,2) NOT NULL, room_number VARCHAR(50) NOT NULL DEFAULT '', UNIQUE (user_email, period))");
             s.execute("CREATE TABLE rent_payments (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), amount DECIMAL(10,2), paid_on DATE, note VARCHAR(500))");
-            s.execute("CREATE TABLE maintenance_requests (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), description VARCHAR(1000), status VARCHAR(30) DEFAULT 'Open', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE maintenance_requests (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_email VARCHAR(254) REFERENCES users(email), description VARCHAR(1000), status VARCHAR(30) DEFAULT 'Open', priority VARCHAR(10) NOT NULL DEFAULT 'Normal', staff_note VARCHAR(500) NOT NULL DEFAULT '', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
             s.execute("CREATE TABLE audit_log (id BIGINT AUTO_INCREMENT PRIMARY KEY, occurred_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, actor_email VARCHAR(254), action VARCHAR(60), details VARCHAR(500))");
             s.execute("INSERT INTO users (email) VALUES ('one@example.com'), ('two@example.com'), ('three@example.com')");
             s.execute("INSERT INTO users VALUES ('boss@example.com', 'manager')");
             s.execute("INSERT INTO rooms VALUES (1, '101', 'First floor', 250.00, 'Standard', 1), (2, '201', 'Suite', 900.00, 'Premium', 2), (3, '202', 'Twin', 400.00, 'Standard', 2)");
-            s.execute("INSERT INTO tenant_rooms VALUES ('one@example.com', 1)");
+            s.execute("INSERT INTO tenant_rooms (user_email, room_id) VALUES ('one@example.com', 1)");
             s.execute("INSERT INTO rent_payments (user_email, amount, paid_on, note) VALUES ('one@example.com', 200.00, '2026-01-01', 'January'), ('two@example.com', 300.00, '2026-02-01', '')");
         }
     }
@@ -133,5 +134,45 @@ class TenantServiceTest {
         var e = assertThrows(IllegalArgumentException.class, () -> service.selectRoom("four@example.com", 2));
         assertEquals("Room 201 is full.", e.getMessage());
         assertTrue(service.room("four@example.com").isEmpty());
+    }
+
+    // ---------- rent summary, priority and staff notes ----------
+
+    @Test void dashboardShowsWhatTheTenantOwesAndWhatIsOverdue() throws Exception {
+        java.time.LocalDate now = java.time.LocalDate.now();
+        try (Connection c = DriverManager.getConnection(URL)) {
+            c.createStatement().execute("UPDATE tenant_rooms SET moved_in_on = '" + now.minusMonths(2) + "' WHERE user_email = 'one@example.com'");
+        }
+        var rent = service.dashboard("one@example.com").rent();
+        assertEquals(0, new java.math.BigDecimal("750").compareTo(rent.due())); // three months of the 250 room
+        assertTrue(rent.overdue().compareTo(new java.math.BigDecimal("500")) >= 0); // the two earlier months are certainly overdue
+        assertEquals(now.minusMonths(2), rent.movedInOn());
+        assertEquals(0, new java.math.BigDecimal("750").compareTo(service.dashboard("one@example.com").rent().due())); // reloading never charges twice
+        // the payment recorded in setup is from before the first charged month or counts toward it: pay everything off
+        try (Connection c = DriverManager.getConnection(URL)) {
+            c.createStatement().execute("INSERT INTO rent_payments (user_email, amount, paid_on, note) VALUES ('one@example.com', 750, '" + now + "', 'all')");
+        }
+        var paid = service.dashboard("one@example.com").rent();
+        assertEquals(0, java.math.BigDecimal.ZERO.compareTo(paid.due()));
+        assertEquals(0, java.math.BigDecimal.ZERO.compareTo(paid.overdue()));
+    }
+
+    @Test void aTenantWithoutARoomOwesNothing() throws Exception {
+        var rent = service.dashboard("two@example.com").rent();
+        assertEquals(0, java.math.BigDecimal.ZERO.compareTo(rent.due()));
+        assertNull(rent.movedInOn());
+    }
+
+    @Test void requestsCarryAPriorityAndShowTheStaffNote() throws Exception {
+        service.submitRequest("one@example.com", "Heater is noisy");
+        service.submitRequest("one@example.com", "No water at all", "Urgent");
+        var requests = service.dashboard("one@example.com").requests();
+        assertEquals(2, requests.size());
+        assertEquals("Urgent", requests.stream().filter(r -> r.description().equals("No water at all")).findFirst().orElseThrow().priority());
+        assertEquals("Normal", requests.stream().filter(r -> r.description().equals("Heater is noisy")).findFirst().orElseThrow().priority());
+        assertThrows(IllegalArgumentException.class, () -> service.submitRequest("one@example.com", "x", "Whenever"));
+        assertThrows(IllegalArgumentException.class, () -> service.submitRequest("one@example.com", "x", null));
+        try (Connection c = DriverManager.getConnection(URL)) { c.createStatement().execute("UPDATE maintenance_requests SET staff_note = 'Plumber on Tuesday' WHERE description = 'No water at all'"); }
+        assertEquals("Plumber on Tuesday", service.dashboard("one@example.com").requests().stream().filter(r -> r.description().equals("No water at all")).findFirst().orElseThrow().staffNote());
     }
 }
